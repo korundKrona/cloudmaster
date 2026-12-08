@@ -1,0 +1,2434 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>Путь к звёздному небу — Космонавт и Ракета</title>
+    <!-- Telegram WebApp SDK для запуска в формате Telegram Mini App -->
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;600;800;900&display=swap" rel="stylesheet">
+    <style>
+        * {
+            box-sizing: border-box;
+            user-select: none;
+            -webkit-user-select: none;
+            -webkit-touch-callout: none;
+            touch-action: none;
+        }
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            height: 100dvh;
+            overflow: hidden;
+            font-family: 'Rubik', sans-serif;
+            background-color: #090d16;
+            overscroll-behavior: none;
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+        .hud-glass {
+            background: rgba(15, 23, 42, 0.78);
+            backdrop-filter: blur(10px);
+            -webkit-backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
+        }
+        .safe-top {
+            padding-top: max(8px, env(safe-area-inset-top));
+            padding-left: max(8px, env(safe-area-inset-left));
+            padding-right: max(8px, env(safe-area-inset-right));
+        }
+        .safe-bottom {
+            padding-bottom: max(12px, env(safe-area-inset-bottom));
+            padding-left: max(10px, env(safe-area-inset-left));
+            padding-right: max(10px, env(safe-area-inset-right));
+        }
+        .btn-3d {
+            transition: transform 0.08s ease, box-shadow 0.08s ease, filter 0.12s ease;
+        }
+        .btn-3d:active, .btn-3d.is-pressed {
+            transform: translateY(2px) scale(0.95);
+            filter: brightness(1.18);
+        }
+        @keyframes pulseGlow {
+            0%, 100% { box-shadow: 0 0 15px rgba(250, 204, 21, 0.45); }
+            50% { box-shadow: 0 0 28px rgba(250, 204, 21, 0.85); }
+        }
+        .goal-glow {
+            animation: pulseGlow 2.5s infinite ease-in-out;
+        }
+    </style>
+</head>
+<body class="relative w-full h-full">
+
+    <!-- Игровой холст -->
+    <canvas id="gameCanvas"></canvas>
+
+    <!-- Верхняя панель статуса (HUD) -->
+    <div id="hud" class="fixed top-0 left-0 right-0 z-10 pointer-events-none flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 safe-top">
+        <!-- Здоровье, высота, снаряжение и детали ракеты -->
+        <div class="hud-glass rounded-2xl px-2.5 py-1.5 sm:px-3.5 sm:py-2 flex flex-wrap items-center gap-2 sm:gap-3 text-white pointer-events-auto">
+            <!-- Здоровье -->
+            <div class="flex items-center gap-1" id="heartsContainer" title="Здоровье"></div>
+            <div class="h-5 w-px bg-white/20"></div>
+            <!-- Высота -->
+            <div class="flex flex-col">
+                <span class="text-[9px] sm:text-[10px] uppercase tracking-wider text-sky-300 font-semibold">Высота</span>
+                <span id="altitudeText" class="text-xs sm:text-base font-extrabold leading-none">0 / 700 м</span>
+            </div>
+            <div class="h-5 w-px bg-white/20"></div>
+            <!-- Сбор частей ракеты (6 шт) -->
+            <div class="flex flex-col" title="Соберите все 6 частей ракеты">
+                <span class="text-[9px] sm:text-[10px] uppercase tracking-wider text-amber-300 font-semibold">Ракета</span>
+                <span id="rocketPartsText" class="text-xs sm:text-base font-extrabold leading-none text-amber-400">🚀 0/6</span>
+            </div>
+            <div class="h-5 w-px bg-white/20 hidden sm:block"></div>
+            <!-- Снаряжение: Парашют и Щит -->
+            <div class="flex items-center gap-1.5">
+                <div id="badgeParachute" class="px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg border text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all opacity-35 border-white/15 bg-slate-800/60" title="Парашют: спасает от падения с высоты">
+                    <span>🪂</span><span class="hidden md:inline">Парашют</span>
+                </div>
+                <div id="badgeShield" class="px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg border text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all opacity-35 border-white/15 bg-slate-800/60" title="Щит: блокирует удар врага">
+                    <span>🛡️</span><span class="hidden md:inline">Щит</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Инвентарь и авто-крафт -->
+        <div class="hud-glass rounded-2xl px-2.5 py-1.5 sm:px-3.5 sm:py-2 flex items-center gap-2 sm:gap-3 text-white pointer-events-auto">
+            <div class="flex items-center gap-1" title="Пух (1☁️ + 1🪵 = 1 облако)">
+                <span class="text-sm sm:text-lg">☁️</span>
+                <span id="resFluff" class="font-bold text-xs sm:text-sm">0</span>
+            </div>
+            <div class="flex items-center gap-1" title="Каркас (1☁️ + 1🪵 = 1 облако)">
+                <span class="text-sm sm:text-lg">🪵</span>
+                <span id="resWood" class="font-bold text-xs sm:text-sm">0</span>
+            </div>
+            <div class="h-5 w-px bg-white/20"></div>
+            <div class="flex items-center gap-1 bg-sky-500/25 border border-sky-400/50 rounded-xl px-2 py-0.5 sm:px-2.5 sm:py-1" title="Готовые квадратные облака (создаются автоматически)">
+                <span class="text-sm sm:text-lg">⬜</span>
+                <span id="invNormal" class="font-extrabold text-xs sm:text-sm text-sky-200">6</span>
+            </div>
+        </div>
+
+        <!-- Кнопки управления звуком, рекордами и подсказкой -->
+        <div class="flex items-center gap-1.5 pointer-events-auto">
+            <button id="btnLeaderboard" class="hud-glass text-amber-300 hover:text-amber-200 rounded-xl p-2 sm:p-2.5 text-xs sm:text-sm font-bold btn-3d" title="Таблица рекордов (Scoreboard)">🏆</button>
+            <button id="btnSound" class="hud-glass text-white rounded-xl p-2 sm:p-2.5 text-xs sm:text-sm font-bold btn-3d" title="Включить/выключить звук">🔊</button>
+            <button id="btnHelp" class="hud-glass text-white rounded-xl px-2.5 py-2 sm:px-3 sm:py-2.5 text-xs sm:text-sm font-bold btn-3d" title="Правила игры">❓</button>
+        </div>
+    </div>
+
+    <!-- Индикатор предупреждения -->
+    <div id="dangerBanner" class="fixed top-16 sm:top-20 left-1/2 -translate-x-1/2 z-10 pointer-events-none hidden">
+        <div id="dangerBannerText" class="px-3.5 py-1.5 rounded-full bg-rose-600/95 border border-rose-300 text-white text-xs sm:text-sm font-extrabold shadow-lg animate-bounce whitespace-nowrap">
+            ⚠️ Внимание!
+        </div>
+    </div>
+
+    <!-- Подсказка управления внизу экрана (только десктоп) -->
+    <div class="fixed bottom-3 left-1/2 -translate-x-1/2 z-10 pointer-events-none hidden md:flex items-center gap-4 hud-glass px-4 py-2 rounded-full text-xs text-slate-200">
+        <span><b class="text-white">A / D / ◀ ▶</b> — идти</span>
+        <span>•</span>
+        <span><b class="text-white">W / ▲</b> — прыжок</span>
+        <span>•</span>
+        <span><b class="text-sky-300">E</b> — создать блок по диагонали вверх</span>
+        <span>•</span>
+        <span><b class="text-amber-300">Пробел</b> — сжечь блок снизу (Lode Runner)</span>
+    </div>
+
+    <!-- Мобильное сенсорное управление -->
+    <div id="mobileControls" class="fixed bottom-0 left-0 right-0 z-10 flex md:hidden justify-between items-end pointer-events-none safe-bottom">
+        <div class="flex gap-2.5 pointer-events-auto">
+            <button id="mLeft" class="hud-glass w-16 h-16 rounded-2xl text-white text-2xl font-black flex items-center justify-center shadow-lg border border-white/25 btn-3d" aria-label="Влево">◀</button>
+            <button id="mRight" class="hud-glass w-16 h-16 rounded-2xl text-white text-2xl font-black flex items-center justify-center shadow-lg border border-white/25 btn-3d" aria-label="Вправо">▶</button>
+        </div>
+        <div class="flex items-end gap-2.5 pointer-events-auto">
+            <div class="flex flex-col gap-2">
+                <button id="mBurn" class="bg-amber-600/90 w-20 h-12 rounded-2xl text-white text-xs font-extrabold flex items-center justify-center gap-1 shadow-lg border border-amber-300/60 btn-3d" aria-label="Сжечь блок снизу">🔥 Сжечь</button>
+                <button id="mBuild" class="bg-sky-600/90 w-20 h-12 rounded-2xl text-white text-xs font-extrabold flex items-center justify-center gap-1 shadow-lg border border-sky-300/60 btn-3d" aria-label="Создать блок">⬜ Блок</button>
+            </div>
+            <button id="mJump" class="bg-emerald-600/90 w-16 h-[104px] rounded-2xl text-white text-2xl font-black flex flex-col items-center justify-center shadow-lg border border-emerald-300/60 btn-3d" aria-label="Прыжок">
+                <span>▲</span>
+                <span class="text-[10px] font-bold uppercase tracking-wider mt-0.5">Прыг</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- Стартовое / Финальное модальное окно -->
+    <div id="overlayModal" class="fixed inset-0 z-30 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+        <div class="max-w-lg w-full bg-slate-900 border border-slate-700/80 rounded-3xl p-5 sm:p-7 text-white shadow-2xl text-center relative overflow-hidden my-auto">
+            <div class="absolute -top-24 -left-24 w-48 h-48 bg-sky-500/20 rounded-full blur-3xl pointer-events-none"></div>
+            <div class="absolute -bottom-24 -right-24 w-48 h-48 bg-amber-500/20 rounded-full blur-3xl pointer-events-none"></div>
+
+            <div id="modalIcon" class="text-5xl sm:text-6xl mb-2">👨‍🚀🚀</div>
+            <h1 id="modalTitle" class="text-xl sm:text-3xl font-black tracking-tight mb-2 bg-gradient-to-r from-sky-300 via-white to-amber-200 bg-clip-text text-transparent">
+                Путь к звёздному небу
+            </h1>
+            <p id="modalDesc" class="text-slate-300 text-xs sm:text-base mb-4 leading-relaxed">
+                Помогите космонавту подняться к звёздному небу и собрать <b>6 частей ракеты</b>! Подбирайте ресурсы телом, стройте ступени на <b>E</b> и прожигайте блоки снизу на <b>Пробел</b>.
+            </p>
+
+            <!-- Блок правил -->
+            <div id="modalRules" class="bg-slate-800/70 rounded-2xl p-3 sm:p-3.5 text-left text-[11px] sm:text-xs text-slate-200 space-y-1.5 mb-4 border border-slate-700/60">
+                <div class="flex items-start gap-2">
+                    <span class="text-base">🚀</span>
+                    <span><b>Цель (6 частей):</b> Соберите 2 корпуса, 2 крыла, двигатель и макушку (ярко светятся в небе) и доберитесь до 700 м.</span>
+                </div>
+                <div class="flex items-start gap-2">
+                    <span class="text-base">⬜</span>
+                    <span><b>Строительство в прыжке (E) и сжигание (Пробел):</b> Прыжок ниже на 1 блок, но на <b>E</b> можно ставить облака прямо в прыжке! На <b>Пробел</b> сжигается блок снизу.</span>
+                </div>
+                <div class="flex items-start gap-2">
+                    <span class="text-base">⏳</span>
+                    <span><b>Хрупкие блоки и Метеориты:</b> Облака с трещинами рушатся через 2 сек стояния. Каждые 20–25 м подъёма ровно вниз падает огромный метеорит шириной 2 блока, сжигающий всё на пути!</span>
+                </div>
+                <div class="flex items-start gap-2">
+                    <span class="text-base">🪂</span>
+                    <span><b>Снаряжение и угрозы:</b> Парашют спасает от падения; Щит блокирует удар. Не задерживайтесь на одной высоте (самолёты ✈️) и не лезьте строго вертикально (залп из 3 звёзд ☄️).</span>
+                </div>
+            </div>
+
+            <!-- Блок Scoreboard -->
+            <div id="scoreboardSection" class="hidden bg-slate-800/80 rounded-2xl p-3.5 mb-4 border border-amber-500/30 text-left">
+                <div class="flex items-center justify-between mb-2">
+                    <span class="text-xs font-extrabold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                        🏆 Scoreboard — Топ по высоте
+                    </span>
+                    <span id="currentRunBadge" class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-400/30"></span>
+                </div>
+                <div id="scoreboardList" class="space-y-1.5 max-h-40 overflow-y-auto pr-1 text-xs"></div>
+            </div>
+
+            <div class="flex flex-col sm:flex-row gap-2.5">
+                <button id="btnStart" class="flex-1 py-3 sm:py-3.5 px-5 rounded-2xl font-extrabold text-base sm:text-lg text-slate-950 bg-gradient-to-r from-amber-300 via-yellow-400 to-amber-500 hover:from-amber-200 hover:to-yellow-400 shadow-lg shadow-amber-500/25 btn-3d goal-glow">
+                    Начать восхождение 🚀
+                </button>
+                <button id="btnShareTg" class="hidden py-3 sm:py-3.5 px-4 rounded-2xl font-extrabold text-sm sm:text-base text-white bg-sky-600 hover:bg-sky-500 shadow-lg shadow-sky-500/25 btn-3d">
+                    Поделиться ✈️
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        /**
+         * ИГРА: «ПУТЬ К ЗВЁЗДНОМУ НЕБУ» (Космонавт и сборка ракеты + Telegram Mini App)
+         */
+
+        // --- ИНИЦИАЛИЗАЦИЯ TELEGRAM WEBAPP ---
+        const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+        let tgPlayerName = 'Космонавт';
+        if (tg) {
+            try {
+                tg.ready();
+                tg.expand();
+                if (typeof tg.disableVerticalSwipes === 'function') {
+                    tg.disableVerticalSwipes();
+                }
+                if (tg.setHeaderColor) tg.setHeaderColor('#090d16');
+                if (tg.setBackgroundColor) tg.setBackgroundColor('#090d16');
+                if (tg.initDataUnsafe && tg.initDataUnsafe.user) {
+                    const u = tg.initDataUnsafe.user;
+                    tgPlayerName = u.first_name + (u.last_name ? ' ' + u.last_name[0] + '.' : '');
+                }
+            } catch (e) {}
+        }
+
+        function triggerHaptic(type = 'light') {
+            if (!tg || !tg.HapticFeedback) return;
+            try {
+                if (type === 'light' || type === 'medium' || type === 'heavy') {
+                    tg.HapticFeedback.impactOccurred(type);
+                } else if (type === 'success' || type === 'warning' || type === 'error') {
+                    tg.HapticFeedback.notificationOccurred(type);
+                }
+            } catch (e) {}
+        }
+
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+
+        // UI элементы
+        const heartsContainer = document.getElementById('heartsContainer');
+        const altitudeText = document.getElementById('altitudeText');
+        const rocketPartsText = document.getElementById('rocketPartsText');
+        const badgeParachute = document.getElementById('badgeParachute');
+        const badgeShield = document.getElementById('badgeShield');
+        const resFluff = document.getElementById('resFluff');
+        const resWood = document.getElementById('resWood');
+        const invNormal = document.getElementById('invNormal');
+        const dangerBanner = document.getElementById('dangerBanner');
+        const dangerBannerText = document.getElementById('dangerBannerText');
+        const overlayModal = document.getElementById('overlayModal');
+        const modalIcon = document.getElementById('modalIcon');
+        const modalTitle = document.getElementById('modalTitle');
+        const modalDesc = document.getElementById('modalDesc');
+        const modalRules = document.getElementById('modalRules');
+        const scoreboardSection = document.getElementById('scoreboardSection');
+        const scoreboardList = document.getElementById('scoreboardList');
+        const currentRunBadge = document.getElementById('currentRunBadge');
+        const btnStart = document.getElementById('btnStart');
+        const btnShareTg = document.getElementById('btnShareTg');
+        const btnSound = document.getElementById('btnSound');
+        const btnHelp = document.getElementById('btnHelp');
+        const btnLeaderboard = document.getElementById('btnLeaderboard');
+
+        // --- АУДИО СИНТЕЗАТОР (Web Audio API) ---
+        let audioCtx = null;
+        let soundEnabled = true;
+
+        function initAudio() {
+            if (!audioCtx) {
+                const AudioContext = window.AudioContext || window.webkitAudioContext;
+                audioCtx = new AudioContext();
+            }
+            if (audioCtx.state === 'suspended') {
+                audioCtx.resume();
+            }
+        }
+
+        function playSound(type) {
+            if (!soundEnabled || !audioCtx) return;
+            try {
+                const now = audioCtx.currentTime;
+                const osc = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+                osc.connect(gain);
+                gain.connect(audioCtx.destination);
+
+                if (type === 'jump') {
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(240, now);
+                    osc.frequency.exponentialRampToValueAtTime(520, now + 0.14);
+                    gain.gain.setValueAtTime(0.14, now);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+                    osc.start(now);
+                    osc.stop(now + 0.15);
+                } else if (type === 'collect') {
+                    osc.type = 'triangle';
+                    osc.frequency.setValueAtTime(523.25, now);
+                    osc.frequency.setValueAtTime(659.25, now + 0.06);
+                    gain.gain.setValueAtTime(0.14, now);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+                    osc.start(now);
+                    osc.stop(now + 0.18);
+                } else if (type === 'rocket_part') {
+                    osc.type = 'triangle';
+                    osc.frequency.setValueAtTime(440, now);
+                    osc.frequency.setValueAtTime(554.37, now + 0.08);
+                    osc.frequency.setValueAtTime(659.25, now + 0.16);
+                    osc.frequency.setValueAtTime(880, now + 0.24);
+                    gain.gain.setValueAtTime(0.2, now);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+                    osc.start(now);
+                    osc.stop(now + 0.42);
+                } else if (type === 'craft') {
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(440, now);
+                    osc.frequency.setValueAtTime(587.33, now + 0.07);
+                    osc.frequency.setValueAtTime(880, now + 0.14);
+                    gain.gain.setValueAtTime(0.15, now);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+                    osc.start(now);
+                    osc.stop(now + 0.28);
+                } else if (type === 'place') {
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(320, now);
+                    osc.frequency.exponentialRampToValueAtTime(190, now + 0.09);
+                    gain.gain.setValueAtTime(0.15, now);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+                    osc.start(now);
+                    osc.stop(now + 0.1);
+                } else if (type === 'burn') {
+                    osc.type = 'sawtooth';
+                    osc.frequency.setValueAtTime(280, now);
+                    osc.frequency.exponentialRampToValueAtTime(95, now + 0.16);
+                    gain.gain.setValueAtTime(0.16, now);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
+                    osc.start(now);
+                    osc.stop(now + 0.17);
+                } else if (type === 'shield') {
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(700, now);
+                    osc.frequency.exponentialRampToValueAtTime(300, now + 0.22);
+                    gain.gain.setValueAtTime(0.18, now);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.23);
+                    osc.start(now);
+                    osc.stop(now + 0.23);
+                } else if (type === 'hit') {
+                    osc.type = 'sawtooth';
+                    osc.frequency.setValueAtTime(160, now);
+                    osc.frequency.exponentialRampToValueAtTime(45, now + 0.3);
+                    gain.gain.setValueAtTime(0.22, now);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+                    osc.start(now);
+                    osc.stop(now + 0.32);
+                } else if (type === 'win') {
+                    const notes = [523.25, 659.25, 783.99, 1046.5];
+                    notes.forEach((n, idx) => {
+                        const o = audioCtx.createOscillator();
+                        const g = audioCtx.createGain();
+                        o.type = 'triangle';
+                        o.connect(g);
+                        g.connect(audioCtx.destination);
+                        o.frequency.setValueAtTime(n, now + idx * 0.12);
+                        g.gain.setValueAtTime(0.18, now + idx * 0.12);
+                        g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.12 + 0.35);
+                        o.start(now + idx * 0.12);
+                        o.stop(now + idx * 0.12 + 0.35);
+                    });
+                }
+            } catch (e) {}
+        }
+
+        // --- КОНСТАНТЫ ИГРОВОГО МИРА ---
+        const TILE_SIZE = 44;
+        const COLS = 20;
+        const WORLD_WIDTH = COLS * TILE_SIZE;
+        const GROUND_Y = 0;
+        const GOAL_METERS = 700;
+        const PIXELS_PER_METER = 12;
+        const GOAL_Y = -(GOAL_METERS * PIXELS_PER_METER);
+
+        const GRAVITY = 1320;
+        const JUMP_VELOCITY = -505; // Высота прыжка уменьшена на 1 блок
+        const MOVE_SPEED = 270;
+        const SAFE_FALL_VELOCITY = 760;
+
+        // Определение 6 частей ракеты (распределены на всю высоту 700 м)
+        const ROCKET_PART_DEFS = [
+            { id: 'body1', name: 'Корпус ракеты (Нижний)', icon: '🚀', color: '#f8fafc', accent: '#ef4444', targetMeters: 90 },
+            { id: 'wingL', name: 'Левое крыло ракеты', icon: '🪽', color: '#ef4444', accent: '#fca5a5', targetMeters: 200 },
+            { id: 'body2', name: 'Корпус ракеты (Верхний)', icon: '🛰️', color: '#e2e8f0', accent: '#38bdf8', targetMeters: 320 },
+            { id: 'wingR', name: 'Правое крыло ракеты', icon: '🪽', color: '#ef4444', accent: '#fca5a5', targetMeters: 440 },
+            { id: 'engine', name: 'Двигатель сопла', icon: '🔥', color: '#94a3b8', accent: '#f59e0b', targetMeters: 550 },
+            { id: 'nose', name: 'Макушка (Носовой обтекатель)', icon: '🔺', color: '#ef4444', accent: '#fde047', targetMeters: 660 }
+        ];
+
+        // --- СОСТОЯНИЕ ИГРЫ ---
+        let gameState = 'menu';
+        let lastTime = 0;
+        let worldTime = 0;
+        let screenShake = 0;
+        let viewScale = 1;
+
+        let starSpawnTimer = 2.0;
+        let driftItemTimer = 1.8;
+        let gearSpawnTimer = 7.0;
+        let dangerBannerTimer = 0;
+
+        let sameHeightAnchorY = 0;
+        let sameHeightTimer = 0;
+        let airplaneCooldown = 0;
+
+        let verticalAnchorX = WORLD_WIDTH / 2;
+        let verticalMoveTimer = 0;
+        let verticalPenaltyCooldown = 0;
+
+        const keys = { left: false, right: false, up: false };
+        const camera = { x: 0, y: 0 };
+
+        const player = {
+            x: WORLD_WIDTH / 2 - 14,
+            y: GROUND_Y - 40,
+            w: 28,
+            h: 40,
+            vx: 0,
+            vy: 0,
+            maxFallVy: 0,
+            onGround: false,
+            facing: 1,
+            hp: 3,
+            maxHp: 3,
+            invulnTimer: 0,
+            walkFrame: 0,
+            hasParachute: false,
+            hasShield: false,
+            parachuteDeployed: false
+        };
+
+        const resources = { fluff: 0, wood: 0 };
+        const inventory = { normal: 6 };
+
+        let collectedRocketParts = [];
+        let blocks = [];
+        let items = [];
+        let fallingStars = [];
+        let meteors = [];
+        let airplanes = [];
+        let particles = [];
+        let floatingTexts = [];
+        let bgStars = [];
+        let bgClouds = [];
+        let levelRefillCooldowns = {};
+        let maxReachedMeters = 0;
+        let nextMeteorThreshold = 22;
+
+        // --- SCOREBOARD (ТАБЛИЦА РЕКОРДОВ ПО ВЫСОТЕ) ---
+        const SCOREBOARD_KEY = 'sky_climb_astronaut_scoreboard_v2';
+
+        function getScoreboard() {
+            try {
+                const raw = localStorage.getItem(SCOREBOARD_KEY);
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    if (Array.isArray(parsed)) return parsed;
+                }
+            } catch (e) {}
+            return [
+                { id: 'def1', name: 'Юрий Г.', height: 700, parts: 6, win: true, date: 'Рекорд' },
+                { id: 'def2', name: 'Нил А.', height: 530, parts: 4, win: false, date: 'Рекорд' },
+                { id: 'def3', name: 'Валентина Т.', height: 360, parts: 3, win: false, date: 'Рекорд' },
+                { id: 'def4', name: 'Алексей Л.', height: 220, parts: 2, win: false, date: 'Рекорд' }
+            ];
+        }
+
+        function recordScore(heightMeters, partsCount, isWin) {
+            const list = getScoreboard();
+            const entryId = 'run_' + Date.now();
+            const nowStr = new Date().toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' });
+            list.push({
+                id: entryId,
+                name: tgPlayerName,
+                height: Math.max(0, Math.round(heightMeters)),
+                parts: partsCount,
+                win: isWin,
+                date: nowStr
+            });
+            list.sort((a, b) => b.height - a.height || b.parts - a.parts);
+            const trimmed = list.slice(0, 8);
+            try {
+                localStorage.setItem(SCOREBOARD_KEY, JSON.stringify(trimmed));
+            } catch (e) {}
+            return { list: trimmed, currentId: entryId };
+        }
+
+        function renderScoreboard(list, highlightId = null, currentHeight = null) {
+            scoreboardSection.classList.remove('hidden');
+            if (currentHeight !== null) {
+                currentRunBadge.textContent = `Ваш результат: ${Math.round(currentHeight)} м`;
+                currentRunBadge.classList.remove('hidden');
+            } else {
+                currentRunBadge.classList.add('hidden');
+            }
+
+            scoreboardList.innerHTML = '';
+            list.slice(0, 6).forEach((entry, idx) => {
+                const isCurrent = entry.id === highlightId;
+                const medal = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${idx + 1}`;
+                const row = document.createElement('div');
+                row.className = `flex items-center justify-between px-2.5 py-1.5 rounded-xl border ${
+                    isCurrent
+                        ? 'bg-amber-500/20 border-amber-400 text-white font-bold'
+                        : 'bg-slate-900/70 border-slate-700/60 text-slate-300'
+                }`;
+                row.innerHTML = `
+                    <div class="flex items-center gap-2 truncate">
+                        <span class="w-5 text-center font-extrabold">${medal}</span>
+                        <span class="truncate">${entry.name} ${isCurrent ? '(Вы)' : ''}</span>
+                    </div>
+                    <div class="flex items-center gap-2 shrink-0">
+                        <span class="text-[11px] text-amber-300 font-semibold">🚀 ${entry.parts}/6</span>
+                        <span class="px-2 py-0.5 rounded-md bg-sky-500/20 text-sky-300 font-extrabold">${entry.height} м</span>
+                    </div>
+                `;
+                scoreboardList.appendChild(row);
+            });
+        }
+
+        // --- ИНИЦИАЛИЗАЦИЯ МИРА ---
+        function initWorld() {
+            blocks = [];
+            items = [];
+            fallingStars = [];
+            meteors = [];
+            airplanes = [];
+            particles = [];
+            floatingTexts = [];
+            collectedRocketParts = [];
+            levelRefillCooldowns = {};
+            maxReachedMeters = 0;
+            nextMeteorThreshold = 20 + Math.floor(Math.random() * 6);
+
+            player.x = WORLD_WIDTH / 2 - player.w / 2;
+            player.y = GROUND_Y - player.h;
+            player.vx = 0;
+            player.vy = 0;
+            player.maxFallVy = 0;
+            player.onGround = true;
+            player.facing = 1;
+            player.hp = 3;
+            player.invulnTimer = 0;
+            player.hasParachute = false;
+            player.hasShield = false;
+            player.parachuteDeployed = false;
+
+            resources.fluff = 0;
+            resources.wood = 0;
+            inventory.normal = 6;
+
+            sameHeightAnchorY = player.y;
+            sameHeightTimer = 0;
+            airplaneCooldown = 0;
+            verticalAnchorX = player.x + player.w / 2;
+            verticalMoveTimer = 0;
+            verticalPenaltyCooldown = 0;
+            dangerBanner.classList.add('hidden');
+
+            // Фоновые звёзды и декоративные облака
+            bgStars = [];
+            for (let i = 0; i < 340; i++) {
+                bgStars.push({
+                    x: Math.random() * WORLD_WIDTH,
+                    y: GOAL_Y - 500 + Math.random() * (Math.abs(GOAL_Y) + 300),
+                    size: 1 + Math.random() * 2.2,
+                    twinkle: Math.random() * Math.PI * 2
+                });
+            }
+
+            bgClouds = [];
+            for (let i = 0; i < 55; i++) {
+                bgClouds.push({
+                    x: Math.random() * WORLD_WIDTH,
+                    y: -150 - Math.random() * (Math.abs(GOAL_Y) * 0.8),
+                    w: 75 + Math.random() * 110,
+                    h: 28 + Math.random() * 22,
+                    speed: 7 + Math.random() * 13
+                });
+            }
+
+            // Стартовые ресурсы на поляне
+            spawnItem(TILE_SIZE * 2.5, GROUND_Y - 22, 'fluff', false, null, 2);
+            spawnItem(TILE_SIZE * 4.5, GROUND_Y - 22, 'wood', false, null, 2);
+            spawnItem(TILE_SIZE * 6.5, GROUND_Y - 22, 'bundle', false, null, 4);
+            spawnItem(TILE_SIZE * 13.5, GROUND_Y - 22, 'fluff', false, null, 2);
+            spawnItem(TILE_SIZE * 15.5, GROUND_Y - 22, 'wood', false, null, 2);
+            spawnItem(TILE_SIZE * 17.5, GROUND_Y - 22, 'parachute');
+
+            // Генерация стандартных облачных островков по 3–4 блока в ряд на каждом уровне (включая хрупкие на 2 сек)
+            const stepY = TILE_SIZE * 1.95;
+            let levelIdx = 0;
+
+            for (let y = -stepY; y > GOAL_Y + 90; y -= stepY) {
+                levelIdx++;
+                const gridY = Math.round(y / TILE_SIZE) * TILE_SIZE;
+                const islandsCount = levelIdx < 32 ? 2 : 1;
+                let usedCols = new Set();
+
+                for (let isl = 0; isl < islandsCount; isl++) {
+                    const widthTiles = Math.random() < 0.55 ? 3 : 4;
+                    let startCol = Math.floor(1 + Math.random() * (COLS - widthTiles - 2));
+
+                    let overlap = false;
+                    for (let c = startCol - 1; c <= startCol + widthTiles; c++) {
+                        if (usedCols.has(c)) overlap = true;
+                    }
+                    if (overlap) continue;
+
+                    const isFragileIsland = levelIdx > 3 && Math.random() < 0.36;
+
+                    for (let c = startCol; c < startCol + widthTiles; c++) {
+                        usedCols.add(c);
+                        blocks.push({
+                            col: c,
+                            x: c * TILE_SIZE,
+                            y: gridY,
+                            w: TILE_SIZE,
+                            h: TILE_SIZE,
+                            type: isFragileIsland ? 'fragile' : 'natural',
+                            hp: 1,
+                            maxHp: 1,
+                            scaleAnim: 1,
+                            inactive: false,
+                            standTimer: 0
+                        });
+                    }
+
+                    const centerX = (startCol + widthTiles / 2) * TILE_SIZE;
+                    if (Math.random() < 0.55) {
+                        const rType = Math.random() < 0.5 ? 'fluff' : 'wood';
+                        spawnItem(centerX, gridY - 22, rType, false, null, 2);
+                    }
+                    if (Math.random() < 0.14) {
+                        const gearType = Math.random() < 0.5 ? 'parachute' : 'shield';
+                        spawnItem(centerX + 20, gridY - 22, gearType, false);
+                    }
+                }
+            }
+
+            // Размещаем 6 частей ракеты на заданных высотах
+            ROCKET_PART_DEFS.forEach(part => {
+                const targetY = -(part.targetMeters * PIXELS_PER_METER);
+                const gridY = Math.round(targetY / TILE_SIZE) * TILE_SIZE;
+                const islandW = Math.random() < 0.5 ? 3 : 4;
+                const startCol = Math.floor(3 + Math.random() * (COLS - islandW - 6));
+
+                for (let c = startCol; c < startCol + islandW; c++) {
+                    const existingIdx = blocks.findIndex(b => b.col === c && Math.abs(b.y - gridY) < TILE_SIZE * 0.8);
+                    if (existingIdx !== -1) blocks.splice(existingIdx, 1);
+
+                    blocks.push({
+                        col: c,
+                        x: c * TILE_SIZE,
+                        y: gridY,
+                        w: TILE_SIZE,
+                        h: TILE_SIZE,
+                        type: 'natural',
+                        hp: 1,
+                        maxHp: 1,
+                        scaleAnim: 1,
+                        inactive: false,
+                        standTimer: 0
+                    });
+                }
+
+                const partX = (startCol + islandW / 2) * TILE_SIZE;
+                spawnItem(partX, gridY - 28, 'rocket_part', false, part);
+            });
+
+            // Финишная звёздная платформа (700 м)
+            const goalGridY = Math.round(GOAL_Y / TILE_SIZE) * TILE_SIZE;
+            for (let c = 6; c <= 13; c++) {
+                blocks.push({
+                    col: c,
+                    x: c * TILE_SIZE,
+                    y: goalGridY,
+                    w: TILE_SIZE,
+                    h: TILE_SIZE,
+                    type: 'goal',
+                    hp: 999,
+                    maxHp: 999,
+                    scaleAnim: 1,
+                    inactive: false,
+                    standTimer: 0
+                });
+            }
+
+            updateHUD();
+        }
+
+        function spawnItem(x, y, type, drifting = false, rocketMeta = null, amount = 1) {
+            items.push({
+                x: x,
+                y: y,
+                baseY: y,
+                type: type,
+                rocketMeta: rocketMeta,
+                amount: amount,
+                drifting: drifting,
+                vx: drifting ? (Math.random() < 0.5 ? 45 : -45) : 0,
+                bobOffset: Math.random() * Math.PI * 2,
+                collected: false
+            });
+        }
+
+        // --- ПОПОЛНЕНИЕ УРОВНЕЙ ОСТРОВКАМИ ПО 3–4 БЛОКА ПРИ НЕХВАТКЕ (< 3 НА ЛИНИИ) ---
+        function spawnSlidingCloudIsland(gridY) {
+            const islandLen = Math.random() < 0.5 ? 3 : 4;
+            const fromLeft = Math.random() < 0.5;
+            const targetStartCol = fromLeft
+                ? Math.floor(1 + Math.random() * 5)
+                : Math.floor(COLS - islandLen - 1 - Math.random() * 5);
+
+            const startOffsetX = fromLeft
+                ? -islandLen * TILE_SIZE - 16
+                : WORLD_WIDTH + 16;
+
+            for (let i = 0; i < islandLen; i++) {
+                const col = targetStartCol + i;
+                const occupied = blocks.some(b => Math.abs(b.y - gridY) < 6 && Math.abs((b.targetX !== undefined ? b.targetX : b.x) - col * TILE_SIZE) < TILE_SIZE * 0.7);
+                if (occupied) continue;
+
+                const targetX = col * TILE_SIZE;
+                blocks.push({
+                    col: col,
+                    x: startOffsetX + i * TILE_SIZE,
+                    y: gridY,
+                    w: TILE_SIZE,
+                    h: TILE_SIZE,
+                    type: 'natural',
+                    hp: 1,
+                    maxHp: 1,
+                    scaleAnim: 1,
+                    inactive: true,
+                    targetX: targetX,
+                    slideSpeed: 135,
+                    standTimer: 0
+                });
+            }
+        }
+
+        function manageCloudLines(dt) {
+            const stepY = TILE_SIZE * 1.95;
+            const minCheckY = Math.max(GOAL_Y + 90, player.y - 520);
+            const maxCheckY = Math.min(-stepY, player.y + 320);
+
+            for (let y = -stepY; y > GOAL_Y + 90; y -= stepY) {
+                const gridY = Math.round(y / TILE_SIZE) * TILE_SIZE;
+                if (gridY < minCheckY || gridY > maxCheckY) continue;
+
+                let countOnLine = 0;
+                for (let i = 0; i < blocks.length; i++) {
+                    if (Math.abs(blocks[i].y - gridY) <= TILE_SIZE * 0.45) {
+                        countOnLine++;
+                    }
+                }
+
+                if (countOnLine < 3) {
+                    const lastSpawn = levelRefillCooldowns[gridY] || 0;
+                    if (worldTime - lastSpawn >= 2.2) {
+                        levelRefillCooldowns[gridY] = worldTime;
+                        spawnSlidingCloudIsland(gridY);
+                    }
+                }
+            }
+        }
+
+        // --- АВТОМАТИЧЕСКИЙ КРАФТ КВАДРАТНЫХ ОБЛАКОВ ---
+        function checkAutoCraft() {
+            let craftedAny = false;
+            while (resources.fluff >= 1 && resources.wood >= 1) {
+                resources.fluff -= 1;
+                resources.wood -= 1;
+                inventory.normal += 1;
+                craftedAny = true;
+            }
+            if (craftedAny) {
+                playSound('craft');
+                triggerHaptic('medium');
+                addFloatingText(player.x + player.w / 2, player.y - 24, '+⬜ Облако готово!', '#38bdf8');
+                createParticles(player.x + player.w / 2, player.y + player.h / 2, '#38bdf8', 14);
+            }
+        }
+
+        // --- ЦЕЛЕВЫЕ КЛЕТКИ ДЛЯ СТРОИТЕЛЬСТВА (E) И СЖИГАНИЯ СНИЗУ (ПРОБЕЛ) ---
+        function getBuildTargetCell() {
+            const pCenterX = player.x + player.w / 2;
+            const pBottomY = player.y + player.h;
+            const baseCol = Math.floor(pCenterX / TILE_SIZE);
+            const feetGridY = player.onGround
+                ? Math.round(pBottomY / TILE_SIZE) * TILE_SIZE
+                : Math.floor((pBottomY + TILE_SIZE * 0.35) / TILE_SIZE) * TILE_SIZE;
+            return {
+                col: baseCol + player.facing,
+                y: feetGridY - TILE_SIZE
+            };
+        }
+
+        function getBurnTargetCell() {
+            const pCenterX = player.x + player.w / 2;
+            const pBottomY = player.y + player.h;
+            const baseCol = Math.floor(pCenterX / TILE_SIZE);
+            const feetGridY = Math.round(pBottomY / TILE_SIZE) * TILE_SIZE;
+            return {
+                col: baseCol + player.facing,
+                y: feetGridY
+            };
+        }
+
+        function tryBuildDiagonalBlock() {
+            if (gameState !== 'playing') return;
+            if (inventory.normal <= 0) {
+                addFloatingText(player.x + player.w / 2, player.y - 16, 'Нет облаков! Нужны ☁️+🪵', '#f87171');
+                triggerHaptic('error');
+                return;
+            }
+
+            const target = getBuildTargetCell();
+            if (target.col < 0 || target.col >= COLS) return;
+            if (target.y >= GROUND_Y || target.y < GOAL_Y - TILE_SIZE) return;
+
+            const targetX = target.col * TILE_SIZE;
+            const targetY = target.y;
+
+            const occupied = blocks.some(b => !b.inactive && Math.abs(b.x - targetX) < TILE_SIZE * 0.8 && Math.abs(b.y - targetY) < TILE_SIZE * 0.8);
+            if (occupied) {
+                addFloatingText(targetX + TILE_SIZE / 2, targetY - 6, 'Клетка занята', '#cbd5e1');
+                return;
+            }
+
+            // Если космонавт занимает область создаваемого блока, аккуратно отталкиваем его назад на ширину блока
+            const targetRect = { x: targetX, y: targetY, w: TILE_SIZE, h: TILE_SIZE };
+            if (rectIntersect(targetRect, player)) {
+                if (player.facing === 1) {
+                    player.x = Math.max(0, targetX - player.w - 2);
+                } else {
+                    player.x = Math.min(WORLD_WIDTH - player.w, targetX + TILE_SIZE + 2);
+                }
+            }
+
+            inventory.normal--;
+            blocks.push({
+                col: target.col,
+                x: targetX,
+                y: targetY,
+                w: TILE_SIZE,
+                h: TILE_SIZE,
+                type: 'normal',
+                hp: 1,
+                maxHp: 1,
+                scaleAnim: 0.2,
+                inactive: false,
+                standTimer: 0
+            });
+
+            playSound('place');
+            triggerHaptic('light');
+            createParticles(targetX + TILE_SIZE / 2, targetY + TILE_SIZE / 2, '#e0f2fe', 10);
+            updateHUD();
+        }
+
+        function tryBurnDiagonalBlock() {
+            if (gameState !== 'playing') return;
+            const target = getBurnTargetCell();
+            const targetX = target.col * TILE_SIZE;
+            const targetY = target.y;
+
+            const idx = blocks.findIndex(b => !b.inactive && b.type !== 'goal' && Math.abs(b.x - targetX) < TILE_SIZE * 0.7 && Math.abs(b.y - targetY) < TILE_SIZE * 0.7);
+            if (idx === -1) {
+                addFloatingText(targetX + TILE_SIZE / 2, targetY + 12, 'Снизу нет блока', '#94a3b8');
+                return;
+            }
+
+            const b = blocks[idx];
+            blocks.splice(idx, 1);
+
+            resources.fluff += 1;
+            resources.wood += 1;
+
+            playSound('burn');
+            triggerHaptic('medium');
+            createParticles(b.x + TILE_SIZE / 2, b.y + TILE_SIZE / 2, '#fb923c', 14);
+            createParticles(b.x + TILE_SIZE / 2, b.y + TILE_SIZE / 2, '#fde047', 8);
+            addFloatingText(b.x + TILE_SIZE / 2, b.y, '+1☁️ +1🪵', '#fbbf24');
+
+            checkAutoCraft();
+            updateHUD();
+        }
+
+        function updateHUD() {
+            heartsContainer.innerHTML = '';
+            for (let i = 0; i < player.maxHp; i++) {
+                const span = document.createElement('span');
+                span.textContent = i < player.hp ? '❤️' : '🖤';
+                span.className = 'text-xs sm:text-base transition-transform';
+                heartsContainer.appendChild(span);
+            }
+
+            const currentMeters = Math.max(0, Math.min(GOAL_METERS, Math.round((GROUND_Y - (player.y + player.h)) / PIXELS_PER_METER)));
+            altitudeText.textContent = `${currentMeters} / ${GOAL_METERS} м`;
+            rocketPartsText.textContent = `🚀 ${collectedRocketParts.length}/6`;
+
+            if (player.hasParachute) {
+                badgeParachute.className = 'px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg border text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all opacity-100 border-emerald-400 bg-emerald-500/25 text-emerald-200 shadow-sm';
+            } else {
+                badgeParachute.className = 'px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg border text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all opacity-35 border-white/15 bg-slate-800/60 text-slate-400';
+            }
+
+            if (player.hasShield) {
+                badgeShield.className = 'px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg border text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all opacity-100 border-sky-400 bg-sky-500/25 text-sky-200 shadow-sm';
+            } else {
+                badgeShield.className = 'px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg border text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all opacity-35 border-white/15 bg-slate-800/60 text-slate-400';
+            }
+
+            resFluff.textContent = resources.fluff;
+            resWood.textContent = resources.wood;
+            invNormal.textContent = inventory.normal;
+        }
+
+        function showDangerBanner(text) {
+            dangerBannerText.textContent = text;
+            dangerBanner.classList.remove('hidden');
+            dangerBannerTimer = 2.6;
+        }
+
+        // --- УПРАВЛЕНИЕ КЛАВИАТУРОЙ И СЕНСОРНЫМИ КНОПКАМИ ---
+        window.addEventListener('keydown', (e) => {
+            if (e.code === 'ArrowLeft' || e.code === 'KeyA') keys.left = true;
+            if (e.code === 'ArrowRight' || e.code === 'KeyD') keys.right = true;
+            if (e.code === 'ArrowUp' || e.code === 'KeyW') {
+                keys.up = true;
+                tryJump();
+            }
+            if (e.code === 'KeyE') {
+                e.preventDefault();
+                tryBuildDiagonalBlock();
+            }
+            if (e.code === 'Space') {
+                e.preventDefault();
+                tryBurnDiagonalBlock();
+            }
+        });
+
+        window.addEventListener('keyup', (e) => {
+            if (e.code === 'ArrowLeft' || e.code === 'KeyA') keys.left = false;
+            if (e.code === 'ArrowRight' || e.code === 'KeyD') keys.right = false;
+            if (e.code === 'ArrowUp' || e.code === 'KeyW') keys.up = false;
+        });
+
+        function setupMobileHoldBtn(id, keyName, onPressAction = null) {
+            const el = document.getElementById(id);
+            const startHandler = (e) => {
+                e.preventDefault();
+                initAudio();
+                el.classList.add('is-pressed');
+                if (keyName) keys[keyName] = true;
+                if (onPressAction) onPressAction();
+            };
+            const endHandler = (e) => {
+                if (e) e.preventDefault();
+                el.classList.remove('is-pressed');
+                if (keyName) keys[keyName] = false;
+            };
+            el.addEventListener('touchstart', startHandler, { passive: false });
+            el.addEventListener('touchend', endHandler, { passive: false });
+            el.addEventListener('touchcancel', endHandler, { passive: false });
+            el.addEventListener('mousedown', startHandler);
+            el.addEventListener('mouseup', endHandler);
+            el.addEventListener('mouseleave', endHandler);
+        }
+
+        setupMobileHoldBtn('mLeft', 'left');
+        setupMobileHoldBtn('mRight', 'right');
+        setupMobileHoldBtn('mJump', 'up', () => tryJump());
+        setupMobileHoldBtn('mBuild', null, () => tryBuildDiagonalBlock());
+        setupMobileHoldBtn('mBurn', null, () => tryBurnDiagonalBlock());
+
+        btnSound.addEventListener('click', () => {
+            initAudio();
+            soundEnabled = !soundEnabled;
+            btnSound.textContent = soundEnabled ? '🔊' : '🔇';
+        });
+
+        btnLeaderboard.addEventListener('click', () => {
+            if (gameState === 'playing') {
+                gameState = 'paused';
+            }
+            const currentMeters = Math.max(0, Math.round((GROUND_Y - (player.y + player.h)) / PIXELS_PER_METER));
+            modalIcon.textContent = '🏆🚀';
+            modalTitle.textContent = 'Таблица рекордов';
+            modalDesc.innerHTML = 'Лучшие восхождения космонавтов по достигнутой высоте.';
+            modalRules.classList.add('hidden');
+            renderScoreboard(getScoreboard(), null, currentMeters);
+            btnStart.textContent = gameState === 'paused' ? 'Продолжить восхождение 🚀' : 'Играть 🚀';
+            btnShareTg.classList.add('hidden');
+            overlayModal.classList.remove('hidden');
+        });
+
+        btnHelp.addEventListener('click', () => {
+            if (gameState === 'playing') {
+                gameState = 'paused';
+            }
+            modalIcon.textContent = '👨‍🚀🚀';
+            modalTitle.textContent = 'Правила восхождения';
+            modalDesc.innerHTML = 'Собирайте <b>6 частей ракеты</b> и поднимайтесь к звёздному небу на высоту 700 м!';
+            modalRules.classList.remove('hidden');
+            scoreboardSection.classList.add('hidden');
+            btnStart.textContent = gameState === 'paused' ? 'Продолжить восхождение 🚀' : 'Начать игру 🚀';
+            btnShareTg.classList.add('hidden');
+            overlayModal.classList.remove('hidden');
+        });
+
+        btnStart.addEventListener('click', () => {
+            initAudio();
+            triggerHaptic('medium');
+            if (gameState === 'paused') {
+                gameState = 'playing';
+                overlayModal.classList.add('hidden');
+                lastTime = performance.now();
+                requestAnimationFrame(gameLoop);
+                return;
+            }
+            initWorld();
+            gameState = 'playing';
+            overlayModal.classList.add('hidden');
+            lastTime = performance.now();
+            requestAnimationFrame(gameLoop);
+        });
+
+        btnShareTg.addEventListener('click', () => {
+            const currentMeters = Math.max(0, Math.round((GROUND_Y - (player.y + player.h)) / PIXELS_PER_METER));
+            const shareText = `🚀 Я поднялся на высоту ${currentMeters} м и собрал ${collectedRocketParts.length}/6 частей ракеты в игре «Путь к звёздному небу»! Попробуй побить мой рекорд!`;
+            if (tg && typeof tg.openTelegramLink === 'function') {
+                const url = `https://t.me/share/url?url=${encodeURIComponent(window.location.href)}&text=${encodeURIComponent(shareText)}`;
+                tg.openTelegramLink(url);
+            } else {
+                const tmp = document.createElement('textarea');
+                tmp.value = shareText;
+                document.body.appendChild(tmp);
+                tmp.select();
+                document.execCommand('copy');
+                document.body.removeChild(tmp);
+                btnShareTg.textContent = 'Скопировано! ✅';
+                setTimeout(() => { btnShareTg.textContent = 'Поделиться ✈️'; }, 2000);
+            }
+        });
+
+        function tryJump() {
+            if (gameState !== 'playing') return;
+            if (player.onGround) {
+                player.vy = JUMP_VELOCITY;
+                player.onGround = false;
+                player.parachuteDeployed = false;
+                playSound('jump');
+                triggerHaptic('light');
+                createParticles(player.x + player.w / 2, player.y + player.h, '#ffffff', 6);
+            }
+        }
+
+        // --- ЭФФЕКТЫ И УРОН ---
+        function createParticles(x, y, color, count = 8) {
+            for (let i = 0; i < count; i++) {
+                const angle = Math.random() * Math.PI * 2;
+                const speed = 40 + Math.random() * 140;
+                particles.push({
+                    x: x,
+                    y: y,
+                    vx: Math.cos(angle) * speed,
+                    vy: Math.sin(angle) * speed - 40,
+                    size: 3 + Math.random() * 4,
+                    color: color,
+                    alpha: 1,
+                    life: 0.4 + Math.random() * 0.35
+                });
+            }
+        }
+
+        function addFloatingText(x, y, text, color = '#ffffff') {
+            floatingTexts.push({ x, y, text, color, alpha: 1, life: 1.25 });
+        }
+
+        function spawnFallingStar(targetX = null, speedMult = 1) {
+            const x = targetX !== null ? targetX : (24 + Math.random() * (WORLD_WIDTH - 48));
+            const startY = camera.y - 70;
+            const currentMeters = Math.max(0, (GROUND_Y - (player.y + player.h)) / PIXELS_PER_METER);
+            const heightFactor = 1 + (currentMeters / GOAL_METERS) * 0.65;
+
+            fallingStars.push({
+                x: x,
+                y: startY,
+                vx: (Math.random() - 0.5) * 45,
+                vy: (340 + Math.random() * 140) * heightFactor * speedMult,
+                radius: 13,
+                warningTimer: 0.72,
+                trail: []
+            });
+        }
+
+        // Большой метеорит шириной 2 клетки, падающий строго вертикально вниз каждые 20–25 метров набора высоты
+        function spawnBigMeteor() {
+            const widthPx = TILE_SIZE * 2;
+            const startCol = Math.floor(1 + Math.random() * (COLS - 3));
+            const x = startCol * TILE_SIZE;
+            meteors.push({
+                x: x,
+                y: camera.y - 90,
+                w: widthPx,
+                h: widthPx,
+                vy: 420,
+                warningTimer: 1.15,
+                trail: []
+            });
+            showDangerBanner('☄️🔥 Огромный метеорит шириной 2 блока падает вниз!');
+        }
+
+        function spawnAirplane(targetY) {
+            const fromLeft = Math.random() < 0.5;
+            const willExplode = Math.random() < 0.45;
+            airplanes.push({
+                x: fromLeft ? -90 : WORLD_WIDTH + 90,
+                y: targetY,
+                w: 68,
+                h: 26,
+                vx: fromLeft ? 290 : -290,
+                dir: fromLeft ? 1 : -1,
+                willExplode: willExplode,
+                explodeX: WORLD_WIDTH * (0.22 + Math.random() * 0.56),
+                smokeTimer: 0
+            });
+            showDangerBanner('✈️ Внимание! Самолёт на вашей высоте!');
+        }
+
+        function explodeAirplane(plane) {
+            const cx = plane.x + plane.w / 2;
+            const cy = plane.y + plane.h / 2;
+            screenShake = 11;
+            playSound('hit');
+            triggerHaptic('heavy');
+            createParticles(cx, cy, '#f97316', 24);
+            createParticles(cx, cy, '#fde047', 16);
+            createParticles(cx, cy, '#64748b', 14);
+            addFloatingText(cx, cy - 16, '💥 Взрыв! Выпали ресурсы!', '#fb923c');
+
+            const drops = ['fluff', 'wood', 'fluff'];
+            drops.forEach((dropType, idx) => {
+                const it = {
+                    x: cx + (idx - 1) * 26,
+                    y: cy,
+                    baseY: cy,
+                    type: dropType,
+                    rocketMeta: null,
+                    amount: 2,
+                    drifting: true,
+                    vx: (idx - 1) * 55 + (Math.random() - 0.5) * 25,
+                    bobOffset: Math.random() * Math.PI * 2,
+                    collected: false
+                };
+                items.push(it);
+            });
+        }
+
+        function damagePlayer(sourceX, reasonText = 'Удар!') {
+            if (player.invulnTimer > 0) return;
+
+            if (player.hasShield) {
+                player.hasShield = false;
+                player.invulnTimer = 1.2;
+                playSound('shield');
+                triggerHaptic('medium');
+                createParticles(player.x + player.w / 2, player.y + player.h / 2, '#38bdf8', 22);
+                addFloatingText(player.x + player.w / 2, player.y - 16, '🛡️ Щит спас от удара!', '#38bdf8');
+                updateHUD();
+                return;
+            }
+
+            player.hp--;
+            player.invulnTimer = 1.5;
+            screenShake = 10;
+            playSound('hit');
+            triggerHaptic('error');
+            createParticles(player.x + player.w / 2, player.y + player.h / 2, '#ef4444', 18);
+            addFloatingText(player.x + player.w / 2, player.y - 14, `💔 ${reasonText}`, '#f87171');
+
+            if (sourceX !== null) {
+                player.vy = -260;
+                player.vx = (player.x + player.w / 2 < sourceX) ? -210 : 210;
+            }
+
+            updateHUD();
+
+            if (player.hp <= 0) {
+                endGame(false, 'Скафандр получил критические повреждения!');
+            }
+        }
+
+        function endGame(isWin, customMessage = '') {
+            gameState = isWin ? 'win' : 'gameover';
+            const currentMeters = Math.max(0, Math.round((GROUND_Y - (player.y + player.h)) / PIXELS_PER_METER));
+            const { list, currentId } = recordScore(currentMeters, collectedRocketParts.length, isWin);
+
+            modalRules.classList.add('hidden');
+            renderScoreboard(list, currentId, currentMeters);
+            btnShareTg.classList.remove('hidden');
+
+            if (isWin) {
+                playSound('win');
+                triggerHaptic('success');
+                modalIcon.textContent = '🚀🌌🏆';
+                modalTitle.textContent = 'Ракета собрана! Вы в космосе!';
+                modalDesc.innerHTML = `Космонавт достиг звёздного неба (<b>${currentMeters} м</b>) и собрал все <b>6 частей ракеты</b>!`;
+                btnStart.textContent = 'Новый полёт 🚀';
+            } else {
+                triggerHaptic('error');
+                modalIcon.textContent = '👨‍🚀💫';
+                modalTitle.textContent = 'Миссия прервана';
+                modalDesc.innerHTML = `${customMessage}<br>Высота: <b>${currentMeters} м</b> • Деталей ракеты: <b>${collectedRocketParts.length}/6</b>.`;
+                btnStart.textContent = 'Попробовать снова 🔄';
+            }
+            overlayModal.classList.remove('hidden');
+        }
+
+        // --- ОБНОВЛЕНИЕ ЛОГИКИ (UPDATE) ---
+        function update(dt) {
+            if (gameState !== 'playing') return;
+            worldTime += dt;
+
+            if (screenShake > 0) screenShake = Math.max(0, screenShake - dt * 35);
+            if (player.invulnTimer > 0) player.invulnTimer = Math.max(0, player.invulnTimer - dt);
+            if (airplaneCooldown > 0) airplaneCooldown = Math.max(0, airplaneCooldown - dt);
+            if (verticalPenaltyCooldown > 0) verticalPenaltyCooldown = Math.max(0, verticalPenaltyCooldown - dt);
+
+            if (dangerBannerTimer > 0) {
+                dangerBannerTimer -= dt;
+                if (dangerBannerTimer <= 0) dangerBanner.classList.add('hidden');
+            }
+
+            // 1. Пополнение уровней островками по 3–4 блока при нехватке
+            manageCloudLines(dt);
+
+            // 2. Движение выезжающих блоков с краёв экрана и активация на месте
+            blocks.forEach(b => {
+                if (b.scaleAnim < 1) {
+                    b.scaleAnim = Math.min(1, b.scaleAnim + dt * 5);
+                }
+                if (b.inactive && b.targetX !== undefined) {
+                    const diff = b.targetX - b.x;
+                    const step = (b.slideSpeed || 135) * dt;
+                    if (Math.abs(diff) <= step) {
+                        b.x = b.targetX;
+                        b.inactive = false;
+                        b.scaleAnim = 0.85;
+                        createParticles(b.x + TILE_SIZE / 2, b.y + TILE_SIZE / 2, '#bae6fd', 5);
+                    } else {
+                        b.x += Math.sign(diff) * step;
+                    }
+                }
+            });
+
+            // 3. Чёткое управление космонавтом без скольжения
+            if (keys.left && !keys.right) {
+                player.vx = -MOVE_SPEED;
+                player.facing = -1;
+            } else if (keys.right && !keys.left) {
+                player.vx = MOVE_SPEED;
+                player.facing = 1;
+            } else {
+                player.vx = 0;
+            }
+
+            // Гравитация и работа парашюта при падении
+            if (!player.onGround && player.vy > SAFE_FALL_VELOCITY * 0.72 && player.hasParachute) {
+                player.parachuteDeployed = true;
+            }
+
+            if (player.parachuteDeployed) {
+                player.vy += GRAVITY * 0.25 * dt;
+                if (player.vy > 210) player.vy = 210;
+            } else {
+                player.vy += GRAVITY * dt;
+                if (player.vy > 1150) player.vy = 1150;
+            }
+
+            if (!player.onGround && player.vy > player.maxFallVy) {
+                player.maxFallVy = player.vy;
+            }
+
+            // Горизонтальное перемещение и коллизии (только с активными блоками)
+            player.x += player.vx * dt;
+            if (player.x < 0) player.x = 0;
+            if (player.x + player.w > WORLD_WIDTH) player.x = WORLD_WIDTH - player.w;
+
+            for (let b of blocks) {
+                if (b.inactive) continue;
+                if (rectIntersect(player, b)) {
+                    if (player.vx > 0) {
+                        player.x = b.x - player.w;
+                    } else if (player.vx < 0) {
+                        player.x = b.x + b.w;
+                    }
+                }
+            }
+
+            // Вертикальное перемещение и коллизии (только с активными блоками)
+            const wasOnGround = player.onGround;
+            player.y += player.vy * dt;
+            player.onGround = false;
+
+            if (player.y + player.h >= GROUND_Y) {
+                player.y = GROUND_Y - player.h;
+                if (!wasOnGround) {
+                    handleLanding(null);
+                }
+                player.vy = 0;
+                player.maxFallVy = 0;
+                player.parachuteDeployed = false;
+                player.onGround = true;
+            }
+
+            for (let b of blocks) {
+                if (b.inactive) continue;
+                if (rectIntersect(player, b)) {
+                    if (player.vy > 0) {
+                        player.y = b.y - player.h;
+                        if (!wasOnGround) {
+                            handleLanding(b);
+                        }
+                        player.vy = 0;
+                        player.maxFallVy = 0;
+                        player.parachuteDeployed = false;
+                        player.onGround = true;
+
+                        if (b.type === 'goal') {
+                            if (collectedRocketParts.length >= ROCKET_PART_DEFS.length) {
+                                endGame(true);
+                                return;
+                            } else {
+                                const missing = ROCKET_PART_DEFS.length - collectedRocketParts.length;
+                                showDangerBanner(`🚀 Соберите ещё ${missing} ч. ракеты для старта!`);
+                            }
+                        }
+                    } else if (player.vy < 0) {
+                        player.y = b.y + b.h;
+                        player.vy = 0;
+                    }
+                }
+            }
+
+            // --- ОБНОВЛЕНИЕ ХРУПКИХ БЛОКОВ (РАЗРУШАЮТСЯ ЧЕРЕЗ 2 СЕКУНДЫ НАХОЖДЕНИЯ НА НИХ) ---
+            for (let i = blocks.length - 1; i >= 0; i--) {
+                const b = blocks[i];
+                if (b.type !== 'fragile' || b.inactive) continue;
+
+                const isPlayerStanding = player.onGround &&
+                    Math.abs((player.y + player.h) - b.y) <= 4 &&
+                    (player.x + player.w - 3) > b.x &&
+                    (player.x + 3) < (b.x + b.w);
+
+                if (isPlayerStanding) {
+                    b.standTimer = (b.standTimer || 0) + dt;
+                    if (b.standTimer >= 2.0) {
+                        createParticles(b.x + TILE_SIZE / 2, b.y + TILE_SIZE / 2, '#cbd5e1', 14);
+                        playSound('burn');
+                        triggerHaptic('light');
+                        blocks.splice(i, 1);
+                    }
+                } else if (b.standTimer > 0) {
+                    b.standTimer = Math.max(0, b.standTimer - dt * 0.4);
+                }
+            }
+
+            if (Math.abs(player.vx) > 5 && player.onGround) {
+                player.walkFrame += dt * 11;
+            } else {
+                player.walkFrame = 0;
+            }
+
+            // 4. Подбор предметов телом космонавта
+            for (let i = items.length - 1; i >= 0; i--) {
+                const it = items[i];
+                if (it.drifting) {
+                    it.x += it.vx * dt;
+                    if (it.x < 28 || it.x > WORLD_WIDTH - 28) it.vx *= -1;
+                }
+                const itemBox = { x: it.x - 18, y: it.y - 18, w: 36, h: 36 };
+                if (rectIntersect(player, itemBox)) {
+                    collectItem(it);
+                    items.splice(i, 1);
+                }
+            }
+
+            // 5. Периодический спавн дрейфующих материалов (с несколькими зарядами) и снаряжения
+            driftItemTimer -= dt;
+            if (driftItemTimer <= 0) {
+                driftItemTimer = 3.2;
+                const activeDriftingCount = items.filter(it => it.drifting && (it.type === 'fluff' || it.type === 'wood' || it.type === 'bundle')).length;
+                if (activeDriftingCount < 2) {
+                    const spawnY = player.y - (80 + Math.random() * 240);
+                    if (spawnY > GOAL_Y + 90 && spawnY < -60) {
+                        const spawnX = 60 + Math.random() * (WORLD_WIDTH - 120);
+                        if (Math.random() < 0.35) {
+                            const bundleQty = 3 + Math.floor(Math.random() * 3);
+                            spawnItem(spawnX, spawnY, 'bundle', true, null, bundleQty);
+                        } else {
+                            const rType = Math.random() < 0.5 ? 'fluff' : 'wood';
+                            const charges = Math.random() < 0.5 ? 2 : 3;
+                            spawnItem(spawnX, spawnY, rType, true, null, charges);
+                        }
+                    }
+                }
+            }
+
+            gearSpawnTimer -= dt;
+            if (gearSpawnTimer <= 0) {
+                gearSpawnTimer = 9.5;
+                const spawnY = player.y - (140 + Math.random() * 260);
+                if (spawnY > GOAL_Y + 120 && spawnY < -100) {
+                    const gType = Math.random() < 0.55 ? 'parachute' : 'shield';
+                    spawnItem(80 + Math.random() * (WORLD_WIDTH - 160), spawnY, gType, true);
+                }
+            }
+
+            // 6. Частота падающих звёзд растёт с высотой + большой метеорит каждые 20–25 метров
+            const currentMeters = Math.max(0, (GROUND_Y - (player.y + player.h)) / PIXELS_PER_METER);
+            if (currentMeters > maxReachedMeters) {
+                maxReachedMeters = currentMeters;
+                if (maxReachedMeters >= nextMeteorThreshold && maxReachedMeters < GOAL_METERS - 15) {
+                    spawnBigMeteor();
+                    nextMeteorThreshold += 20 + Math.floor(Math.random() * 6);
+                }
+            }
+
+            const heightProgress = Math.min(1, currentMeters / GOAL_METERS);
+            const currentStarInterval = Math.max(0.65, 2.7 - heightProgress * 1.95);
+
+            starSpawnTimer -= dt;
+            if (starSpawnTimer <= 0) {
+                starSpawnTimer = currentStarInterval;
+                spawnFallingStar();
+            }
+
+            // 7. Проверка долгого нахождения на одной высоте (±10 м) -> пролёт самолётов
+            const heightDiffPx = Math.abs(player.y - sameHeightAnchorY);
+            const tenMetersPx = 10 * PIXELS_PER_METER;
+            if (heightDiffPx <= tenMetersPx && currentMeters > 12) {
+                sameHeightTimer += dt;
+                if (sameHeightTimer >= 6.5 && airplaneCooldown <= 0) {
+                    spawnAirplane(player.y + 6);
+                    airplaneCooldown = 4.5;
+                    sameHeightTimer = 3.0;
+                }
+            } else {
+                sameHeightAnchorY = player.y;
+                sameHeightTimer = 0;
+            }
+
+            // 8. Проверка долгого движения строго по одной вертикали -> залп из 3 звёзд
+            const pCenterX = player.x + player.w / 2;
+            if (Math.abs(pCenterX - verticalAnchorX) <= TILE_SIZE * 1.15 && currentMeters > 15) {
+                verticalMoveTimer += dt;
+                if (verticalMoveTimer >= 5.2 && verticalPenaltyCooldown <= 0) {
+                    showDangerBanner('☄️☄️☄️ Вертикальный подъём! Залп из 3 звёзд!');
+                    spawnFallingStar(pCenterX - 36, 1.15);
+                    spawnFallingStar(pCenterX, 1.2);
+                    spawnFallingStar(pCenterX + 36, 1.15);
+                    verticalPenaltyCooldown = 5.5;
+                    verticalMoveTimer = 0;
+                }
+            } else {
+                verticalAnchorX = pCenterX;
+                verticalMoveTimer = 0;
+            }
+
+            // 9. Обновление падающих звёзд
+            for (let i = fallingStars.length - 1; i >= 0; i--) {
+                const s = fallingStars[i];
+                if (s.warningTimer > 0) {
+                    s.warningTimer -= dt;
+                    s.y = camera.y - 30;
+                    continue;
+                }
+
+                s.x += s.vx * dt;
+                s.y += s.vy * dt;
+                s.trail.push({ x: s.x, y: s.y });
+                if (s.trail.length > 8) s.trail.shift();
+
+                const starRect = { x: s.x - s.radius, y: s.y - s.radius, w: s.radius * 2, h: s.radius * 2 };
+                if (rectIntersect(starRect, player)) {
+                    createParticles(s.x, s.y, '#facc15', 16);
+                    damagePlayer(s.x, 'Попадание падающей звезды!');
+                    fallingStars.splice(i, 1);
+                    continue;
+                }
+
+                let hitBlock = false;
+                for (let j = blocks.length - 1; j >= 0; j--) {
+                    const b = blocks[j];
+                    if (b.inactive) continue;
+                    if (rectIntersect(starRect, b)) {
+                        hitBlock = true;
+                        createParticles(s.x, s.y, '#fde047', 14);
+                        if (b.type !== 'goal') {
+                            blocks.splice(j, 1);
+                            playSound('burn');
+                        }
+                        break;
+                    }
+                }
+
+                if (hitBlock || s.y >= GROUND_Y) {
+                    if (s.y >= GROUND_Y) createParticles(s.x, GROUND_Y, '#fb923c', 12);
+                    fallingStars.splice(i, 1);
+                }
+            }
+
+            // 10. Обновление больших метеоритов (ровно вниз, сжигают все облака шириной 2 клетки)
+            for (let i = meteors.length - 1; i >= 0; i--) {
+                const m = meteors[i];
+                if (m.warningTimer > 0) {
+                    m.warningTimer -= dt;
+                    m.y = camera.y - 40;
+                    continue;
+                }
+
+                m.y += m.vy * dt;
+                m.trail.push({ x: m.x + m.w / 2, y: m.y + m.h / 2 });
+                if (m.trail.length > 12) m.trail.shift();
+
+                const meteorRect = { x: m.x + 4, y: m.y + 4, w: m.w - 8, h: m.h - 8 };
+
+                if (rectIntersect(meteorRect, player)) {
+                    createParticles(m.x + m.w / 2, m.y + m.h / 2, '#ef4444', 24);
+                    damagePlayer(m.x + m.w / 2, 'Прямое попадание метеорита!');
+                }
+
+                for (let j = blocks.length - 1; j >= 0; j--) {
+                    const b = blocks[j];
+                    if (b.type === 'goal') continue;
+                    if (rectIntersect(meteorRect, b)) {
+                        createParticles(b.x + TILE_SIZE / 2, b.y + TILE_SIZE / 2, '#f97316', 14);
+                        createParticles(b.x + TILE_SIZE / 2, b.y + TILE_SIZE / 2, '#fde047', 8);
+                        blocks.splice(j, 1);
+                    }
+                }
+
+                if (m.y >= GROUND_Y) {
+                    screenShake = 14;
+                    playSound('burn');
+                    createParticles(m.x + m.w / 2, GROUND_Y, '#f97316', 28);
+                    meteors.splice(i, 1);
+                }
+            }
+
+            // 11. Обновление самолётов (с возможностью взрыва и сброса ресурсов)
+            for (let i = airplanes.length - 1; i >= 0; i--) {
+                const p = airplanes[i];
+                p.x += p.vx * dt;
+
+                if (p.willExplode) {
+                    p.smokeTimer -= dt;
+                    if (p.smokeTimer <= 0) {
+                        p.smokeTimer = 0.08;
+                        createParticles(p.x + p.w / 2, p.y + p.h / 2, '#94a3b8', 2);
+                    }
+                    const reachedExplodePoint = (p.dir === 1 && p.x >= p.explodeX) || (p.dir === -1 && p.x <= p.explodeX);
+                    if (reachedExplodePoint) {
+                        explodeAirplane(p);
+                        airplanes.splice(i, 1);
+                        continue;
+                    }
+                }
+
+                const planeRect = { x: p.x + 6, y: p.y + 4, w: p.w - 12, h: p.h - 8 };
+                if (rectIntersect(planeRect, player)) {
+                    createParticles(p.x + p.w / 2, p.y + p.h / 2, '#ef4444', 18);
+                    damagePlayer(p.x + p.w / 2, 'Столкновение с самолётом!');
+                    airplanes.splice(i, 1);
+                    continue;
+                }
+
+                if (p.x < -140 || p.x > WORLD_WIDTH + 140) {
+                    airplanes.splice(i, 1);
+                }
+            }
+
+            // 12. Обновление частиц и всплывающего текста
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const pt = particles[i];
+                pt.x += pt.vx * dt;
+                pt.y += pt.vy * dt;
+                pt.vy += 260 * dt;
+                pt.life -= dt;
+                pt.alpha = Math.max(0, pt.life * 1.6);
+                if (pt.life <= 0) particles.splice(i, 1);
+            }
+
+            for (let i = floatingTexts.length - 1; i >= 0; i--) {
+                const ft = floatingTexts[i];
+                ft.y -= 32 * dt;
+                ft.life -= dt;
+                ft.alpha = Math.max(0, ft.life);
+                if (ft.life <= 0) floatingTexts.splice(i, 1);
+            }
+
+            // 13. Обновление камеры с учётом масштаба мобильного экрана
+            const logicalW = window.innerWidth / viewScale;
+            const logicalH = window.innerHeight / viewScale;
+            const isMobile = window.innerWidth < 768;
+            const verticalOffsetRatio = isMobile ? 0.52 : 0.62;
+
+            const targetCamX = Math.max(0, Math.min(WORLD_WIDTH - logicalW, player.x + player.w / 2 - logicalW / 2));
+            const targetCamY = player.y - logicalH * verticalOffsetRatio;
+            camera.x += (targetCamX - camera.x) * Math.min(1, dt * 8);
+            camera.y += (targetCamY - camera.y) * Math.min(1, dt * 8);
+
+            updateHUD();
+        }
+
+        function handleLanding(landedBlock) {
+            if (player.parachuteDeployed) {
+                player.hasParachute = false;
+                player.parachuteDeployed = false;
+                playSound('collect');
+                triggerHaptic('medium');
+                addFloatingText(player.x + player.w / 2, player.y - 16, '🪂 Парашют спас от падения!', '#34d399');
+                createParticles(player.x + player.w / 2, player.y + player.h, '#34d399', 14);
+                updateHUD();
+                return;
+            }
+
+            if (player.maxFallVy > SAFE_FALL_VELOCITY) {
+                damagePlayer(null, 'Сильный удар при падении с высоты!');
+            }
+        }
+
+        function collectItem(it) {
+            if (it.type === 'fluff') {
+                const qty = it.amount || 1;
+                resources.fluff += qty;
+                playSound('collect');
+                triggerHaptic('light');
+                createParticles(it.x, it.y, '#ffffff', 10);
+                addFloatingText(it.x, it.y - 10, `+${qty} Пух ☁️`, '#f8fafc');
+                checkAutoCraft();
+            } else if (it.type === 'wood') {
+                const qty = it.amount || 1;
+                resources.wood += qty;
+                playSound('collect');
+                triggerHaptic('light');
+                createParticles(it.x, it.y, '#d97706', 10);
+                addFloatingText(it.x, it.y - 10, `+${qty} Каркас 🪵`, '#fcd34d');
+                checkAutoCraft();
+            } else if (it.type === 'bundle') {
+                const qty = it.amount || 3;
+                resources.fluff += qty;
+                resources.wood += qty;
+                playSound('craft');
+                triggerHaptic('medium');
+                createParticles(it.x, it.y, '#fde047', 16);
+                createParticles(it.x, it.y, '#38bdf8', 12);
+                addFloatingText(it.x, it.y - 12, `📦 Набор: +${qty}☁️ и +${qty}🪵!`, '#fde047');
+                checkAutoCraft();
+            } else if (it.type === 'parachute') {
+                player.hasParachute = true;
+                playSound('collect');
+                triggerHaptic('medium');
+                createParticles(it.x, it.y, '#34d399', 14);
+                addFloatingText(it.x, it.y - 10, '+Парашют 🪂', '#34d399');
+            } else if (it.type === 'shield') {
+                player.hasShield = true;
+                playSound('collect');
+                triggerHaptic('medium');
+                createParticles(it.x, it.y, '#38bdf8', 14);
+                addFloatingText(it.x, it.y - 10, '+Энергощит 🛡️', '#38bdf8');
+            } else if (it.type === 'rocket_part' && it.rocketMeta) {
+                if (!collectedRocketParts.includes(it.rocketMeta.id)) {
+                    collectedRocketParts.push(it.rocketMeta.id);
+                    playSound('rocket_part');
+                    triggerHaptic('success');
+                    createParticles(it.x, it.y, '#facc15', 22);
+                    addFloatingText(it.x, it.y - 16, `🚀 ${it.rocketMeta.name} (${collectedRocketParts.length}/6)!`, '#fde047');
+                }
+            }
+            updateHUD();
+        }
+
+        function rectIntersect(a, b) {
+            return a.x < b.x + b.w &&
+                   a.x + a.w > b.x &&
+                   a.y < b.y + b.h &&
+                   a.y + a.h > b.y;
+        }
+
+        // --- ОТРИСОВКА (RENDER) ---
+        function lerpColor(hexA, hexB, t) {
+            const a = parseInt(hexA.slice(1), 16);
+            const b = parseInt(hexB.slice(1), 16);
+            const rA = (a >> 16) & 255, gA = (a >> 8) & 255, bA = a & 255;
+            const rB = (b >> 16) & 255, gB = (b >> 8) & 255, bB = b & 255;
+            const r = Math.round(rA + (rB - rA) * t);
+            const g = Math.round(gA + (gB - gA) * t);
+            const bl = Math.round(bA + (bB - bA) * t);
+            return `rgb(${r}, ${g}, ${bl})`;
+        }
+
+        function drawSkyBackground() {
+            const logicalW = window.innerWidth / viewScale;
+            const logicalH = window.innerHeight / viewScale;
+            const currentMeters = Math.max(0, (GROUND_Y - (player.y + player.h)) / PIXELS_PER_METER);
+            const progress = Math.min(1, currentMeters / GOAL_METERS);
+
+            let topColor, bottomColor;
+            if (progress < 0.35) {
+                const t = progress / 0.35;
+                topColor = lerpColor('#1d4ed8', '#3b2868', t);
+                bottomColor = lerpColor('#7dd3fc', '#f97316', t);
+            } else if (progress < 0.7) {
+                const t = (progress - 0.35) / 0.35;
+                topColor = lerpColor('#3b2868', '#090d16', t);
+                bottomColor = lerpColor('#f97316', '#1e1b4b', t);
+            } else {
+                const t = (progress - 0.7) / 0.3;
+                topColor = lerpColor('#090d16', '#02040a', t);
+                bottomColor = lerpColor('#1e1b4b', '#0f172a', t);
+            }
+
+            const grad = ctx.createLinearGradient(0, 0, 0, logicalH);
+            grad.addColorStop(0, topColor);
+            grad.addColorStop(1, bottomColor);
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, logicalW, logicalH);
+
+            // Звёзды
+            const starAlphaBase = Math.max(0, (progress - 0.2) / 0.6);
+            if (starAlphaBase > 0) {
+                bgStars.forEach(st => {
+                    const screenY = st.y - camera.y * 0.65;
+                    if (screenY < -10 || screenY > logicalH + 10) return;
+                    const twinkle = 0.55 + 0.45 * Math.sin(worldTime * 3 + st.twinkle);
+                    ctx.fillStyle = `rgba(255, 255, 255, ${starAlphaBase * twinkle})`;
+                    ctx.beginPath();
+                    ctx.arc(st.x - camera.x * 0.4, screenY, st.size, 0, Math.PI * 2);
+                    ctx.fill();
+                });
+            }
+
+            // Фоновые облака
+            const cloudAlpha = Math.max(0, 0.35 * (1 - progress * 1.15));
+            if (cloudAlpha > 0.02) {
+                ctx.fillStyle = `rgba(255, 255, 255, ${cloudAlpha})`;
+                bgClouds.forEach(cl => {
+                    cl.x += cl.speed * 0.016;
+                    if (cl.x > WORLD_WIDTH + 100) cl.x = -120;
+                    const screenY = cl.y - camera.y * 0.8;
+                    if (screenY < -60 || screenY > logicalH + 60) return;
+                    ctx.beginPath();
+                    ctx.roundRect(cl.x - camera.x * 0.7, screenY, cl.w, cl.h, 16);
+                    ctx.fill();
+                });
+            }
+        }
+
+        function drawGround() {
+            const logicalH = window.innerHeight / viewScale;
+            if (camera.y + logicalH < GROUND_Y - 10) return;
+            ctx.fillStyle = '#15803d';
+            ctx.fillRect(0, GROUND_Y, WORLD_WIDTH, 18);
+            ctx.fillStyle = '#22c55e';
+            ctx.fillRect(0, GROUND_Y, WORLD_WIDTH, 6);
+            ctx.fillStyle = '#3f2e21';
+            ctx.fillRect(0, GROUND_Y + 18, WORLD_WIDTH, 400);
+        }
+
+        function drawBlocks() {
+            const logicalH = window.innerHeight / viewScale;
+            blocks.forEach(b => {
+                if (b.y + b.h < camera.y - 50 || b.y > camera.y + logicalH + 50) return;
+
+                ctx.save();
+                if (b.inactive) {
+                    ctx.globalAlpha = 0.45;
+                }
+                const cx = b.x + b.w / 2;
+                const cy = b.y + b.h / 2;
+
+                let shakeOffsetX = 0;
+                if (b.type === 'fragile' && b.standTimer > 0) {
+                    const intensity = Math.min(3.5, (b.standTimer / 2.0) * 3.5);
+                    shakeOffsetX = Math.sin(worldTime * 55) * intensity;
+                }
+
+                ctx.translate(cx + shakeOffsetX, cy);
+                ctx.scale(b.scaleAnim, b.scaleAnim);
+                ctx.translate(-(cx + shakeOffsetX), -cy);
+
+                const drawX = b.x + shakeOffsetX;
+
+                if (b.type === 'goal') {
+                    const g = ctx.createLinearGradient(drawX, b.y, drawX, b.y + b.h);
+                    g.addColorStop(0, '#fef08a');
+                    g.addColorStop(1, '#f59e0b');
+                    ctx.fillStyle = g;
+                    ctx.beginPath();
+                    ctx.roundRect(drawX + 1, b.y + 1, b.w - 2, b.h - 2, 10);
+                    ctx.fill();
+
+                    ctx.strokeStyle = '#ffffff';
+                    ctx.lineWidth = 2;
+                    ctx.stroke();
+
+                    ctx.fillStyle = '#78350f';
+                    ctx.font = 'bold 18px sans-serif';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText('★', cx + shakeOffsetX, cy + 1);
+                } else if (b.type === 'fragile') {
+                    const progress = Math.min(1, (b.standTimer || 0) / 2.0);
+                    ctx.fillStyle = progress > 0
+                        ? `rgba(254, 215, 170, ${0.95 - progress * 0.25})`
+                        : 'rgba(226, 232, 240, 0.9)';
+                    ctx.beginPath();
+                    ctx.roundRect(drawX + 1, b.y + 1, b.w - 2, b.h - 2, 10);
+                    ctx.fill();
+
+                    ctx.fillStyle = progress > 0 ? '#fdba74' : '#94a3b8';
+                    ctx.beginPath();
+                    ctx.roundRect(drawX + 2, b.y + b.h - 9, b.w - 4, 8, [0, 0, 9, 9]);
+                    ctx.fill();
+
+                    ctx.strokeStyle = progress > 0 ? '#f97316' : '#64748b';
+                    ctx.lineWidth = 2;
+                    ctx.setLineDash([4, 3]);
+                    ctx.beginPath();
+                    ctx.roundRect(drawX + 1, b.y + 1, b.w - 2, b.h - 2, 10);
+                    ctx.stroke();
+                    ctx.setLineDash([]);
+
+                    ctx.strokeStyle = progress > 0 ? '#c2410c' : '#475569';
+                    ctx.lineWidth = 1.6;
+                    ctx.beginPath();
+                    ctx.moveTo(drawX + 12, b.y + 6);
+                    ctx.lineTo(drawX + 20, b.y + 18);
+                    ctx.lineTo(drawX + 15, b.y + 27);
+                    ctx.moveTo(drawX + 20, b.y + 18);
+                    ctx.lineTo(drawX + 31, b.y + 24);
+                    ctx.stroke();
+
+                    if (progress > 0) {
+                        ctx.fillStyle = 'rgba(15, 23, 42, 0.65)';
+                        ctx.fillRect(drawX + 6, b.y + 4, b.w - 12, 4);
+                        ctx.fillStyle = '#ef4444';
+                        ctx.fillRect(drawX + 6, b.y + 4, (b.w - 12) * (1 - progress), 4);
+                    }
+                } else {
+                    const isNatural = b.type === 'natural';
+                    ctx.fillStyle = b.inactive
+                        ? 'rgba(186, 230, 253, 0.7)'
+                        : (isNatural ? 'rgba(241, 245, 249, 0.94)' : '#ffffff');
+                    ctx.beginPath();
+                    ctx.roundRect(drawX + 1, b.y + 1, b.w - 2, b.h - 2, 10);
+                    ctx.fill();
+
+                    ctx.fillStyle = b.inactive ? 'rgba(125, 211, 252, 0.5)' : (isNatural ? '#cbd5e1' : '#bae6fd');
+                    ctx.beginPath();
+                    ctx.roundRect(drawX + 2, b.y + b.h - 9, b.w - 4, 8, [0, 0, 9, 9]);
+                    ctx.fill();
+
+                    ctx.strokeStyle = b.inactive ? '#38bdf8' : (isNatural ? '#94a3b8' : '#38bdf8');
+                    ctx.lineWidth = b.inactive ? 1.5 : 2;
+                    if (b.inactive) ctx.setLineDash([4, 3]);
+                    ctx.beginPath();
+                    ctx.roundRect(drawX + 1, b.y + 1, b.w - 2, b.h - 2, 10);
+                    ctx.stroke();
+                    ctx.setLineDash([]);
+                }
+                ctx.restore();
+            });
+        }
+
+        function drawActionIndicators() {
+            if (gameState !== 'playing') return;
+
+            const buildCell = getBuildTargetCell();
+            if (buildCell.col >= 0 && buildCell.col < COLS && buildCell.y < GROUND_Y) {
+                const bx = buildCell.col * TILE_SIZE;
+                const by = buildCell.y;
+                const occupied = blocks.some(b => !b.inactive && Math.abs(b.x - bx) < TILE_SIZE * 0.8 && Math.abs(b.y - by) < TILE_SIZE * 0.8);
+                if (!occupied) {
+                    ctx.save();
+                    ctx.strokeStyle = inventory.normal > 0 ? 'rgba(56, 189, 248, 0.75)' : 'rgba(248, 113, 113, 0.45)';
+                    ctx.lineWidth = 2;
+                    ctx.setLineDash([5, 4]);
+                    ctx.beginPath();
+                    ctx.roundRect(bx + 3, by + 3, TILE_SIZE - 6, TILE_SIZE - 6, 8);
+                    ctx.stroke();
+                    ctx.restore();
+                }
+            }
+
+            const burnCell = getBurnTargetCell();
+            const burnX = burnCell.col * TILE_SIZE;
+            const burnY = burnCell.y;
+            const targetBlock = blocks.find(b => !b.inactive && b.type !== 'goal' && Math.abs(b.x - burnX) < TILE_SIZE * 0.7 && Math.abs(b.y - burnY) < TILE_SIZE * 0.7);
+            if (targetBlock) {
+                ctx.save();
+                ctx.strokeStyle = 'rgba(251, 146, 60, 0.9)';
+                ctx.lineWidth = 2.5;
+                ctx.beginPath();
+                ctx.roundRect(targetBlock.x + 2, targetBlock.y + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+                ctx.stroke();
+                ctx.restore();
+            }
+        }
+
+        function drawItems() {
+            const logicalH = window.innerHeight / viewScale;
+            items.forEach(it => {
+                if (it.y < camera.y - 100 || it.y > camera.y + logicalH + 100) return;
+                const bobY = it.y + Math.sin(worldTime * 3.5 + it.bobOffset) * 4;
+
+                ctx.save();
+                ctx.translate(it.x, bobY);
+
+                if (it.type === 'rocket_part' && it.rocketMeta) {
+                    const pulse = 0.7 + 0.3 * Math.sin(worldTime * 4.5 + it.bobOffset);
+
+                    ctx.save();
+                    ctx.rotate(worldTime * 0.85);
+                    for (let r = 0; r < 8; r++) {
+                        ctx.rotate(Math.PI / 4);
+                        const rayGrad = ctx.createLinearGradient(0, 0, 0, 52);
+                        rayGrad.addColorStop(0, `rgba(253, 224, 71, ${0.42 * pulse})`);
+                        rayGrad.addColorStop(1, 'rgba(253, 224, 71, 0)');
+                        ctx.fillStyle = rayGrad;
+                        ctx.beginPath();
+                        ctx.moveTo(-4, 0);
+                        ctx.lineTo(4, 0);
+                        ctx.lineTo(11, 52);
+                        ctx.lineTo(-11, 52);
+                        ctx.closePath();
+                        ctx.fill();
+                    }
+                    ctx.restore();
+
+                    const auraGrad = ctx.createRadialGradient(0, 0, 4, 0, 0, 42);
+                    auraGrad.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
+                    auraGrad.addColorStop(0.35, `rgba(253, 224, 71, ${0.8 * pulse})`);
+                    auraGrad.addColorStop(0.7, `rgba(244, 114, 182, ${0.4 * pulse})`);
+                    auraGrad.addColorStop(1, 'rgba(250, 204, 21, 0)');
+                    ctx.fillStyle = auraGrad;
+                    ctx.beginPath();
+                    ctx.arc(0, 0, 42, 0, Math.PI * 2);
+                    ctx.fill();
+
+                    ctx.strokeStyle = `rgba(254, 240, 138, ${0.65 + 0.35 * pulse})`;
+                    ctx.lineWidth = 2.5;
+                    ctx.beginPath();
+                    ctx.arc(0, 0, 21 + Math.sin(worldTime * 5) * 2.5, 0, Math.PI * 2);
+                    ctx.stroke();
+
+                    ctx.shadowColor = '#fde047';
+                    ctx.shadowBlur = 16;
+
+                    const id = it.rocketMeta.id;
+                    if (id === 'body1' || id === 'body2') {
+                        ctx.fillStyle = it.rocketMeta.color;
+                        ctx.strokeStyle = '#334155';
+                        ctx.lineWidth = 2;
+                        ctx.beginPath();
+                        ctx.roundRect(-10, -14, 20, 28, 4);
+                        ctx.fill();
+                        ctx.stroke();
+                        ctx.fillStyle = it.rocketMeta.accent;
+                        ctx.beginPath();
+                        ctx.arc(0, 0, 5, 0, Math.PI * 2);
+                        ctx.fill();
+                    } else if (id === 'wingL' || id === 'wingR') {
+                        ctx.fillStyle = '#ef4444';
+                        ctx.strokeStyle = '#7f1d1d';
+                        ctx.lineWidth = 2;
+                        ctx.beginPath();
+                        if (id === 'wingL') {
+                            ctx.moveTo(8, -12);
+                            ctx.lineTo(-12, 12);
+                            ctx.lineTo(8, 12);
+                        } else {
+                            ctx.moveTo(-8, -12);
+                            ctx.lineTo(12, 12);
+                            ctx.lineTo(-8, 12);
+                        }
+                        ctx.closePath();
+                        ctx.fill();
+                        ctx.stroke();
+                    } else if (id === 'engine') {
+                        ctx.fillStyle = '#64748b';
+                        ctx.strokeStyle = '#1e293b';
+                        ctx.lineWidth = 2;
+                        ctx.beginPath();
+                        ctx.moveTo(-8, -10);
+                        ctx.lineTo(8, -10);
+                        ctx.lineTo(13, 10);
+                        ctx.lineTo(-13, 10);
+                        ctx.closePath();
+                        ctx.fill();
+                        ctx.stroke();
+                        ctx.fillStyle = '#f59e0b';
+                        ctx.beginPath();
+                        ctx.arc(0, 11, 6, 0, Math.PI);
+                        ctx.fill();
+                    } else if (id === 'nose') {
+                        ctx.fillStyle = '#ef4444';
+                        ctx.strokeStyle = '#ffffff';
+                        ctx.lineWidth = 2;
+                        ctx.beginPath();
+                        ctx.moveTo(0, -16);
+                        ctx.lineTo(12, 12);
+                        ctx.lineTo(-12, 12);
+                        ctx.closePath();
+                        ctx.fill();
+                        ctx.stroke();
+                    }
+                    ctx.shadowBlur = 0;
+                } else {
+                    if (it.drifting) {
+                        ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+                        ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+                        ctx.lineWidth = 1.5;
+                        ctx.beginPath();
+                        ctx.arc(0, 0, 19, 0, Math.PI * 2);
+                        ctx.fill();
+                        ctx.stroke();
+                    }
+
+                    ctx.font = '20px sans-serif';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    const emojiMap = {
+                        fluff: '☁️',
+                        wood: '🪵',
+                        bundle: '📦',
+                        parachute: '🪂',
+                        shield: '🛡️'
+                    };
+                    ctx.fillText(emojiMap[it.type] || '✨', 0, 1);
+
+                    if (it.amount && it.amount > 1) {
+                        const badgeText = it.type === 'bundle' ? `${it.amount}x2` : `x${it.amount}`;
+                        ctx.fillStyle = it.type === 'bundle' ? '#f59e0b' : '#0284c7';
+                        ctx.beginPath();
+                        ctx.roundRect(4, 4, it.type === 'bundle' ? 24 : 18, 13, 5);
+                        ctx.fill();
+                        ctx.fillStyle = '#ffffff';
+                        ctx.font = 'bold 9px Rubik, sans-serif';
+                        ctx.fillText(badgeText, it.type === 'bundle' ? 16 : 13, 11);
+                    }
+                }
+                ctx.restore();
+            });
+        }
+
+        function drawFallingStars() {
+            const logicalH = window.innerHeight / viewScale;
+            fallingStars.forEach(s => {
+                if (s.warningTimer > 0) {
+                    const warnY = camera.y + 72;
+                    ctx.save();
+                    ctx.fillStyle = 'rgba(239, 68, 68, 0.9)';
+                    ctx.beginPath();
+                    ctx.arc(s.x, warnY, 13, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.fillStyle = '#ffffff';
+                    ctx.font = 'bold 15px sans-serif';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText('!', s.x, warnY + 1);
+                    ctx.restore();
+                    return;
+                }
+
+                s.trail.forEach((t, idx) => {
+                    const ratio = (idx + 1) / s.trail.length;
+                    ctx.fillStyle = `rgba(251, 146, 60, ${ratio * 0.5})`;
+                    ctx.beginPath();
+                    ctx.arc(t.x, t.y, s.radius * ratio * 0.85, 0, Math.PI * 2);
+                    ctx.fill();
+                });
+
+                ctx.save();
+                ctx.translate(s.x, s.y);
+                ctx.rotate(worldTime * 8);
+                ctx.fillStyle = '#fef08a';
+                ctx.strokeStyle = '#f97316';
+                ctx.lineWidth = 2.5;
+                ctx.beginPath();
+                const spikes = 5;
+                for (let i = 0; i < spikes * 2; i++) {
+                    const r = i % 2 === 0 ? s.radius : s.radius * 0.48;
+                    const ang = (i * Math.PI) / spikes;
+                    if (i === 0) ctx.moveTo(Math.cos(ang) * r, Math.sin(ang) * r);
+                    else ctx.lineTo(Math.cos(ang) * r, Math.sin(ang) * r);
+                }
+                ctx.closePath();
+                ctx.fill();
+                ctx.stroke();
+                ctx.restore();
+            });
+        }
+
+        function drawMeteors() {
+            const logicalH = window.innerHeight / viewScale;
+            meteors.forEach(m => {
+                if (m.warningTimer > 0) {
+                    const warnY = camera.y + 76;
+                    ctx.save();
+                    ctx.fillStyle = 'rgba(239, 68, 68, 0.16)';
+                    ctx.fillRect(m.x, camera.y, m.w, logicalH);
+
+                    ctx.strokeStyle = 'rgba(249, 115, 22, 0.75)';
+                    ctx.lineWidth = 2;
+                    ctx.setLineDash([6, 6]);
+                    ctx.strokeRect(m.x + 2, warnY, m.w - 4, 28);
+                    ctx.setLineDash([]);
+
+                    ctx.fillStyle = '#fca5a5';
+                    ctx.font = '900 11px Rubik, sans-serif';
+                    ctx.textAlign = 'center';
+                    ctx.fillText('⚠️ МЕТЕОРИТ ⚠️', m.x + m.w / 2, warnY + 18);
+                    ctx.restore();
+                    return;
+                }
+
+                m.trail.forEach((t, idx) => {
+                    const ratio = (idx + 1) / m.trail.length;
+                    ctx.fillStyle = `rgba(239, 68, 68, ${ratio * 0.45})`;
+                    ctx.beginPath();
+                    ctx.arc(t.x, t.y, (m.w * 0.46) * ratio, 0, Math.PI * 2);
+                    ctx.fill();
+                });
+
+                ctx.save();
+                const cx = m.x + m.w / 2;
+                const cy = m.y + m.h / 2;
+                ctx.translate(cx, cy);
+
+                const aura = ctx.createRadialGradient(0, 0, m.w * 0.2, 0, 0, m.w * 0.65);
+                aura.addColorStop(0, 'rgba(254, 240, 138, 0.95)');
+                aura.addColorStop(0.55, 'rgba(249, 115, 22, 0.75)');
+                aura.addColorStop(1, 'rgba(239, 68, 68, 0)');
+                ctx.fillStyle = aura;
+                ctx.beginPath();
+                ctx.arc(0, 0, m.w * 0.65, 0, Math.PI * 2);
+                ctx.fill();
+
+                ctx.rotate(worldTime * 3);
+                ctx.fillStyle = '#7c2d12';
+                ctx.strokeStyle = '#fb923c';
+                ctx.lineWidth = 3;
+                ctx.beginPath();
+                const sides = 10;
+                for (let i = 0; i < sides; i++) {
+                    const ang = (i * 2 * Math.PI) / sides;
+                    const rad = (m.w * 0.42) * (i % 2 === 0 ? 1.0 : 0.84);
+                    if (i === 0) ctx.moveTo(Math.cos(ang) * rad, Math.sin(ang) * rad);
+                    else ctx.lineTo(Math.cos(ang) * rad, Math.sin(ang) * rad);
+                }
+                ctx.closePath();
+                ctx.fill();
+                ctx.stroke();
+
+                ctx.fillStyle = '#fde047';
+                ctx.beginPath();
+                ctx.arc(-8, -6, 6, 0, Math.PI * 2);
+                ctx.arc(10, 7, 5, 0, Math.PI * 2);
+                ctx.fill();
+
+                ctx.restore();
+            });
+        }
+
+        function drawAirplanes() {
+            airplanes.forEach(p => {
+                ctx.save();
+                ctx.translate(p.x + p.w / 2, p.y + p.h / 2);
+                ctx.scale(p.dir, 1);
+
+                ctx.fillStyle = p.willExplode ? '#fed7aa' : '#f1f5f9';
+                ctx.strokeStyle = p.willExplode ? '#ea580c' : '#334155';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.roundRect(-28, -7, 54, 14, 7);
+                ctx.fill();
+                ctx.stroke();
+
+                ctx.fillStyle = p.willExplode ? '#f97316' : '#ef4444';
+                ctx.beginPath();
+                ctx.moveTo(-26, -7);
+                ctx.lineTo(-32, -18);
+                ctx.lineTo(-18, -7);
+                ctx.closePath();
+                ctx.fill();
+
+                ctx.fillStyle = '#38bdf8';
+                ctx.beginPath();
+                ctx.roundRect(10, -5, 11, 6, 3);
+                ctx.fill();
+
+                ctx.fillStyle = '#94a3b8';
+                ctx.beginPath();
+                ctx.moveTo(-4, 0);
+                ctx.lineTo(-14, 12);
+                ctx.lineTo(6, 12);
+                ctx.closePath();
+                ctx.fill();
+
+                ctx.fillStyle = '#fde047';
+                const propH = Math.sin(worldTime * 45) * 12;
+                ctx.fillRect(27, -Math.abs(propH), 3, Math.abs(propH) * 2);
+
+                ctx.restore();
+            });
+        }
+
+        function drawAstronaut() {
+            if (player.invulnTimer > 0 && Math.floor(worldTime * 18) % 2 === 0) {
+                return;
+            }
+
+            ctx.save();
+            const cx = player.x + player.w / 2;
+            const cy = player.y + player.h / 2;
+            ctx.translate(cx, cy);
+
+            if (player.parachuteDeployed) {
+                ctx.strokeStyle = '#cbd5e1';
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                ctx.moveTo(-8, -10);
+                ctx.lineTo(-24, -46);
+                ctx.moveTo(8, -10);
+                ctx.lineTo(24, -46);
+                ctx.stroke();
+
+                ctx.fillStyle = '#10b981';
+                ctx.strokeStyle = '#ecfdf5';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.arc(0, -46, 26, Math.PI, 0);
+                ctx.closePath();
+                ctx.fill();
+                ctx.stroke();
+            }
+
+            if (player.hasShield) {
+                ctx.strokeStyle = `rgba(56, 189, 248, ${0.55 + 0.25 * Math.sin(worldTime * 6)})`;
+                ctx.fillStyle = 'rgba(56, 189, 248, 0.12)';
+                ctx.lineWidth = 2.2;
+                ctx.beginPath();
+                ctx.arc(0, 0, 26, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.stroke();
+            }
+
+            ctx.scale(player.facing, 1);
+
+            ctx.fillStyle = '#cbd5e1';
+            ctx.strokeStyle = '#475569';
+            ctx.lineWidth = 1.8;
+            ctx.beginPath();
+            ctx.roundRect(-14, -7, 7, 17, 3);
+            ctx.fill();
+            ctx.stroke();
+
+            const legSwing = Math.sin(player.walkFrame) * 4;
+            ctx.fillStyle = '#f8fafc';
+            ctx.beginPath();
+            ctx.roundRect(-8, 10 + legSwing, 7, 10, 3);
+            ctx.roundRect(1, 10 - legSwing, 7, 10, 3);
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath();
+            ctx.roundRect(-10, -6, 20, 18, 6);
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.fillStyle = '#38bdf8';
+            ctx.fillRect(-5, -2, 10, 6);
+
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath();
+            ctx.arc(0, -13, 11, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+
+            const visorGrad = ctx.createLinearGradient(-4, -18, 10, -8);
+            visorGrad.addColorStop(0, '#fde047');
+            visorGrad.addColorStop(1, '#d97706');
+            ctx.fillStyle = visorGrad;
+            ctx.beginPath();
+            ctx.roundRect(-2, -18, 12, 10, 5);
+            ctx.fill();
+
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
+            ctx.beginPath();
+            ctx.ellipse(2, -15, 3, 1.5, -0.3, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.restore();
+        }
+
+        function drawParticlesAndText() {
+            particles.forEach(pt => {
+                ctx.save();
+                ctx.globalAlpha = pt.alpha;
+                ctx.fillStyle = pt.color;
+                ctx.beginPath();
+                ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+            });
+
+            floatingTexts.forEach(ft => {
+                ctx.save();
+                ctx.globalAlpha = ft.alpha;
+                ctx.font = '800 13px Rubik, sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillStyle = '#0f172a';
+                ctx.fillText(ft.text, ft.x + 1, ft.y + 1);
+                ctx.fillStyle = ft.color;
+                ctx.fillText(ft.text, ft.x, ft.y);
+                ctx.restore();
+            });
+        }
+
+        function render() {
+            ctx.save();
+            ctx.scale(viewScale, viewScale);
+
+            drawSkyBackground();
+
+            ctx.save();
+            const shakeX = screenShake > 0 ? (Math.random() - 0.5) * screenShake : 0;
+            const shakeY = screenShake > 0 ? (Math.random() - 0.5) * screenShake : 0;
+            ctx.translate(-camera.x + shakeX, -camera.y + shakeY);
+
+            ctx.strokeStyle = 'rgba(253, 224, 71, 0.35)';
+            ctx.setLineDash([8, 8]);
+            ctx.beginPath();
+            ctx.moveTo(0, GOAL_Y);
+            ctx.lineTo(WORLD_WIDTH, GOAL_Y);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            drawGround();
+            drawBlocks();
+            drawActionIndicators();
+            drawItems();
+            drawFallingStars();
+            drawMeteors();
+            drawAirplanes();
+            drawAstronaut();
+            drawParticlesAndText();
+
+            ctx.restore();
+            ctx.restore();
+        }
+
+        function gameLoop(timestamp) {
+            if (gameState !== 'playing') return;
+            const dt = Math.min(0.05, (timestamp - lastTime) / 1000);
+            lastTime = timestamp;
+
+            update(dt);
+            render();
+
+            requestAnimationFrame(gameLoop);
+        }
+
+        function handleResize() {
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+            const w = window.innerWidth;
+            const h = window.innerHeight;
+            canvas.width = Math.floor(w * dpr);
+            canvas.height = Math.floor(h * dpr);
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+            const minDesiredWorldWidth = 600;
+            viewScale = w < minDesiredWorldWidth ? (w / minDesiredWorldWidth) : 1;
+
+            if (gameState !== 'playing') {
+                drawSkyBackground();
+            }
+        }
+
+        window.addEventListener('resize', handleResize);
+        if (tg && typeof tg.onEvent === 'function') {
+            tg.onEvent('viewportChanged', handleResize);
+        }
+
+        window.onload = function () {
+            handleResize();
+            initWorld();
+            render();
+        };
+    </script>
+</body>
+</html>
