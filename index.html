@@ -98,6 +98,74 @@
             transform: translateX(-50%) translateY(2px) scale(0.95);
             filter: brightness(1.18);
         }
+
+                /* ===== МОБИЛЬНОЕ УПРАВЛЕНИЕ: крупнее, дальше от краёв, удобнее для больших пальцев ===== */
+        @media (pointer: coarse), (hover: none), (max-width: 1024px) {
+            #mobileControls {
+                display: flex !important;
+                /* Поднимаем кнопки выше от нижнего края: больше отступ снизу + учёт жестовой полосы */
+                bottom: max(28px, calc(env(safe-area-inset-bottom) + 18px)) !important;
+                padding-bottom: max(12px, env(safe-area-inset-bottom)) !important;
+                padding-left: max(14px, env(safe-area-inset-left));
+                padding-right: max(14px, env(safe-area-inset-right));
+                align-items: flex-end;
+            }
+
+            /* Левая группа: влево/вправо — крупные, с зазором */
+            #mobileControls > div:first-child {
+                gap: 14px;
+            }
+            #mLeft, #mRight {
+                width: 72px !important;
+                height: 72px !important;
+                border-radius: 20px !important;
+                font-size: 28px !important;
+            }
+
+            /* Правый треугольник: увеличиваем контейнер и кнопки */
+            .triangle-pad {
+                width: 188px !important;
+                height: 156px !important;
+            }
+            #mBuild, #mBurn, #mJump {
+                width: 84px !important;
+                height: 70px !important;
+                border-radius: 18px !important;
+                font-size: 13px !important;
+            }
+            #mJump {
+                height: 76px !important;
+            }
+            #mBuild span:first-child,
+            #mBurn span:first-child {
+                font-size: 20px !important;
+            }
+            #mJump span:first-child {
+                font-size: 24px !important;
+            }
+            #mJump span:last-child {
+                font-size: 11px !important;
+            }
+
+            /* Кнопки не должны «залипать» и подсвечиваться при тапе */
+            #mLeft, #mRight, #mBuild, #mBurn, #mJump {
+                -webkit-tap-highlight-color: transparent;
+                touch-action: manipulation;
+                user-select: none;
+                -webkit-user-select: none;
+            }
+        }
+
+        /* Очень узкие экраны (iPhone SE и подобные) — чуть уменьшаем, чтобы влезло */
+        @media (pointer: coarse) and (max-width: 380px) {
+            #mobileControls {
+                bottom: max(24px, calc(env(safe-area-inset-bottom) + 14px)) !important;
+            }
+            #mLeft, #mRight { width: 64px !important; height: 64px !important; font-size: 24px !important; }
+            .triangle-pad { width: 168px !important; height: 140px !important; }
+            #mBuild, #mBurn { width: 74px !important; height: 62px !important; font-size: 12px !important; }
+            #mJump { width: 74px !important; height: 68px !important; }
+        }
     </style>
 </head>
 <body class="relative w-full h-full">
