@@ -45,9 +45,9 @@
             padding-right: max(8px, env(safe-area-inset-right));
         }
         .safe-bottom {
-            padding-bottom: max(12px, env(safe-area-inset-bottom));
-            padding-left: max(10px, env(safe-area-inset-left));
-            padding-right: max(10px, env(safe-area-inset-right));
+            padding-bottom: max(22px, calc(env(safe-area-inset-bottom) + 12px));
+            padding-left: max(22px, calc(env(safe-area-inset-left) + 12px));
+            padding-right: max(22px, calc(env(safe-area-inset-right) + 12px));
         }
         .btn-3d {
             transition: transform 0.08s ease, box-shadow 0.08s ease, filter 0.12s ease;
@@ -186,17 +186,17 @@
         </div>
         <!-- Правые кнопки в форме треугольника -->
         <div class="triangle-pad pointer-events-auto">
-            <button id="mJump" class="triangle-btn-top bg-emerald-600/90 w-[64px] h-[60px] rounded-2xl text-white font-black flex flex-col items-center justify-center shadow-lg border border-emerald-300/60 btn-3d" aria-label="Прыжок">
-                <span class="text-xl leading-none">▲</span>
-                <span class="text-[10px] font-bold uppercase tracking-wider mt-0.5">Прыг</span>
+            <button id="mBurn" class="triangle-btn-top bg-amber-600/90 w-[68px] h-[56px] rounded-2xl text-white text-xs font-extrabold flex flex-col items-center justify-center gap-0.5 shadow-lg border border-amber-300/60 btn-3d" aria-label="Сжечь блок снизу">
+                <span class="text-base leading-none">🔥</span>
+                <span>Сжечь</span>
             </button>
             <button id="mBuild" class="triangle-btn-left bg-sky-600/90 w-[68px] h-[56px] rounded-2xl text-white text-xs font-extrabold flex flex-col items-center justify-center gap-0.5 shadow-lg border border-sky-300/60 btn-3d" aria-label="Создать блок">
                 <span class="text-base leading-none">⬜</span>
                 <span>Блок</span>
             </button>
-            <button id="mBurn" class="triangle-btn-right bg-amber-600/90 w-[68px] h-[56px] rounded-2xl text-white text-xs font-extrabold flex flex-col items-center justify-center gap-0.5 shadow-lg border border-amber-300/60 btn-3d" aria-label="Сжечь блок снизу">
-                <span class="text-base leading-none">🔥</span>
-                <span>Сжечь</span>
+            <button id="mJump" class="triangle-btn-right bg-emerald-600/90 w-[68px] h-[60px] rounded-2xl text-white font-black flex flex-col items-center justify-center shadow-lg border border-emerald-300/60 btn-3d" aria-label="Прыжок">
+                <span class="text-xl leading-none">▲</span>
+                <span class="text-[10px] font-bold uppercase tracking-wider mt-0.5">Прыг</span>
             </button>
         </div>
     </div>
@@ -510,6 +510,7 @@
         let levelRefillCooldowns = {};
         let maxReachedMeters = 0;
         let nextMeteorThreshold = 22;
+        let altitudeLoopBonus = 0; // Бонус виртуальной высоты при возврате со старта без всех деталей ракеты
 
         // Механика ветра (на любой высоте, пауза 5–11 сек, длительность зависит от высоты, щит защищает)
         const wind = {
@@ -606,6 +607,7 @@
             levelRefillCooldowns = {};
             maxReachedMeters = 0;
             nextMeteorThreshold = 20 + Math.floor(Math.random() * 6);
+            altitudeLoopBonus = 0;
 
             wind.active = false;
             wind.warning = false;
@@ -1209,7 +1211,6 @@
                 warningTimer: 1.15,
                 trail: []
             });
-            showDangerBanner('☄️🔥 Огромный метеорит шириной 2 блока падает вниз!');
         }
 
         function spawnAirplane(targetY) {
@@ -1226,7 +1227,6 @@
                 explodeX: WORLD_WIDTH * (0.22 + Math.random() * 0.56),
                 smokeTimer: 0
             });
-            showDangerBanner('✈️ Внимание! Самолёт на вашей высоте!');
         }
 
         function explodeAirplane(plane) {
@@ -1334,7 +1334,8 @@
             }
 
             // 0. Обновление высотного ветра (предупреждение заранее + порыв ветра)
-            const currentMetersForWind = Math.max(0, (GROUND_Y - (player.y + player.h)) / PIXELS_PER_METER);
+            const rawMetersForWind = Math.max(0, (GROUND_Y - (player.y + player.h)) / PIXELS_PER_METER);
+            const currentMetersForWind = Math.min(GOAL_METERS, rawMetersForWind + altitudeLoopBonus);
             wind.timer -= dt;
             if (wind.timer <= 0) {
                 if (!wind.warning && !wind.active) {
@@ -1488,8 +1489,28 @@
                                 endGame(true);
                                 return;
                             } else {
+                                // Возвращаем игрока на старт без потери жизней, но сохраняем сложность и атмосферу высоты
                                 const missing = ROCKET_PART_DEFS.length - collectedRocketParts.length;
-                                showDangerBanner(`🚀 Соберите ещё ${missing} ч. ракеты для старта!`);
+                                altitudeLoopBonus = GOAL_METERS;
+                                player.x = WORLD_WIDTH / 2 - player.w / 2;
+                                player.y = GROUND_Y - player.h;
+                                player.vx = 0;
+                                player.vy = 0;
+                                player.maxFallVy = 0;
+                                player.onGround = true;
+                                player.parachuteDeployed = false;
+                                sameHeightAnchorY = player.y;
+                                sameHeightTimer = 0;
+                                verticalAnchorX = player.x + player.w / 2;
+                                verticalMoveTimer = 0;
+
+                                playSound('shield');
+                                triggerHaptic('warning');
+                                createParticles(player.x + player.w / 2, player.y + player.h / 2, '#38bdf8', 22);
+                                addFloatingText(player.x + player.w / 2, player.y - 20, `🔄 Возврат на старт! Осталось ракет: ${missing}/6`, '#fde047');
+                                showDangerBanner(`🚀 Не хватает ${missing} ч. ракеты! Возврат на старт (уровень высоты сохранён)`);
+                                updateHUD();
+                                return;
                             }
                         }
                     } else if (player.vy < 0) {
@@ -1601,9 +1622,10 @@
             }
 
             // 6. Частота падающих звёзд растёт с высотой + большой метеорит каждые 20–25 метров
-            const currentMeters = Math.max(0, (GROUND_Y - (player.y + player.h)) / PIXELS_PER_METER);
-            if (currentMeters > maxReachedMeters) {
-                maxReachedMeters = currentMeters;
+            const rawMeters = Math.max(0, (GROUND_Y - (player.y + player.h)) / PIXELS_PER_METER);
+            const currentMeters = Math.min(GOAL_METERS, rawMeters + altitudeLoopBonus);
+            if (rawMeters > maxReachedMeters) {
+                maxReachedMeters = rawMeters;
                 if (maxReachedMeters >= nextMeteorThreshold && maxReachedMeters < GOAL_METERS - 15) {
                     spawnBigMeteor();
                     nextMeteorThreshold += 20 + Math.floor(Math.random() * 6);
@@ -1889,7 +1911,8 @@
             const safeScale = viewScale > 0 ? viewScale : 1;
             const logicalW = Math.max(1, (window.innerWidth || canvas.clientWidth || 600) / safeScale);
             const logicalH = Math.max(1, (window.innerHeight || canvas.clientHeight || 400) / safeScale);
-            const currentMeters = Math.max(0, (GROUND_Y - (player.y + player.h)) / PIXELS_PER_METER);
+            const rawMeters = Math.max(0, (GROUND_Y - (player.y + player.h)) / PIXELS_PER_METER);
+            const currentMeters = Math.min(GOAL_METERS, rawMeters + altitudeLoopBonus);
             const progress = Math.min(1, currentMeters / GOAL_METERS);
 
             let topColor, bottomColor;
