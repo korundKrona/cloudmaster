@@ -63,6 +63,41 @@
         .goal-glow {
             animation: pulseGlow 2.5s infinite ease-in-out;
         }
+        /* Отображаем сенсорные кнопки на любых мобильных/тач-устройствах, включая горизонтальную (альбомную) ориентацию */
+        @media (pointer: coarse), (hover: none), (max-width: 1024px) {
+            #mobileControls {
+                display: flex !important;
+            }
+            #desktopControlsHint {
+                display: none !important;
+            }
+        }
+        /* Треугольное расположение правых кнопок (как геймпад под большой палец) */
+        .triangle-pad {
+            position: relative;
+            width: 152px;
+            height: 126px;
+        }
+        .triangle-btn-top {
+            position: absolute;
+            top: 0;
+            left: 50%;
+            transform: translateX(-50%);
+        }
+        .triangle-btn-left {
+            position: absolute;
+            bottom: 0;
+            left: 0;
+        }
+        .triangle-btn-right {
+            position: absolute;
+            bottom: 0;
+            right: 0;
+        }
+        .triangle-btn-top:active, .triangle-btn-top.is-pressed {
+            transform: translateX(-50%) translateY(2px) scale(0.95);
+            filter: brightness(1.18);
+        }
     </style>
 </head>
 <body class="relative w-full h-full">
@@ -94,7 +129,7 @@
                 <div id="badgeParachute" class="px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg border text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all opacity-35 border-white/15 bg-slate-800/60" title="Парашют: спасает от падения с высоты">
                     <span>🪂</span><span class="hidden md:inline">Парашют</span>
                 </div>
-                <div id="badgeShield" class="px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg border text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all opacity-35 border-white/15 bg-slate-800/60" title="Щит: блокирует удар врага">
+                <div id="badgeShield" class="px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg border text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all opacity-35 border-white/15 bg-slate-800/60" title="Щит: блокирует удар врага и защищает от ветра">
                     <span>🛡️</span><span class="hidden md:inline">Щит</span>
                 </div>
             </div>
@@ -133,7 +168,7 @@
     </div>
 
     <!-- Подсказка управления внизу экрана (только десктоп) -->
-    <div class="fixed bottom-3 left-1/2 -translate-x-1/2 z-10 pointer-events-none hidden md:flex items-center gap-4 hud-glass px-4 py-2 rounded-full text-xs text-slate-200">
+    <div id="desktopControlsHint" class="fixed bottom-3 left-1/2 -translate-x-1/2 z-10 pointer-events-none hidden lg:flex items-center gap-4 hud-glass px-4 py-2 rounded-full text-xs text-slate-200">
         <span><b class="text-white">A / D / ◀ ▶</b> — идти</span>
         <span>•</span>
         <span><b class="text-white">W / ▲</b> — прыжок</span>
@@ -143,20 +178,25 @@
         <span><b class="text-amber-300">Пробел</b> — сжечь блок снизу (Lode Runner)</span>
     </div>
 
-    <!-- Мобильное сенсорное управление -->
-    <div id="mobileControls" class="fixed bottom-0 left-0 right-0 z-10 flex md:hidden justify-between items-end pointer-events-none safe-bottom">
-        <div class="flex gap-2.5 pointer-events-auto">
+    <!-- Мобильное сенсорное управление (работает и в вертикальной, и в горизонтальной ориентации) -->
+    <div id="mobileControls" class="fixed bottom-0 left-0 right-0 z-10 flex lg:hidden justify-between items-end pointer-events-none safe-bottom">
+        <div class="flex gap-3 pointer-events-auto">
             <button id="mLeft" class="hud-glass w-16 h-16 rounded-2xl text-white text-2xl font-black flex items-center justify-center shadow-lg border border-white/25 btn-3d" aria-label="Влево">◀</button>
             <button id="mRight" class="hud-glass w-16 h-16 rounded-2xl text-white text-2xl font-black flex items-center justify-center shadow-lg border border-white/25 btn-3d" aria-label="Вправо">▶</button>
         </div>
-        <div class="flex items-end gap-2.5 pointer-events-auto">
-            <div class="flex flex-col gap-2">
-                <button id="mBurn" class="bg-amber-600/90 w-20 h-12 rounded-2xl text-white text-xs font-extrabold flex items-center justify-center gap-1 shadow-lg border border-amber-300/60 btn-3d" aria-label="Сжечь блок снизу">🔥 Сжечь</button>
-                <button id="mBuild" class="bg-sky-600/90 w-20 h-12 rounded-2xl text-white text-xs font-extrabold flex items-center justify-center gap-1 shadow-lg border border-sky-300/60 btn-3d" aria-label="Создать блок">⬜ Блок</button>
-            </div>
-            <button id="mJump" class="bg-emerald-600/90 w-16 h-[104px] rounded-2xl text-white text-2xl font-black flex flex-col items-center justify-center shadow-lg border border-emerald-300/60 btn-3d" aria-label="Прыжок">
-                <span>▲</span>
+        <!-- Правые кнопки в форме треугольника -->
+        <div class="triangle-pad pointer-events-auto">
+            <button id="mJump" class="triangle-btn-top bg-emerald-600/90 w-[64px] h-[60px] rounded-2xl text-white font-black flex flex-col items-center justify-center shadow-lg border border-emerald-300/60 btn-3d" aria-label="Прыжок">
+                <span class="text-xl leading-none">▲</span>
                 <span class="text-[10px] font-bold uppercase tracking-wider mt-0.5">Прыг</span>
+            </button>
+            <button id="mBuild" class="triangle-btn-left bg-sky-600/90 w-[68px] h-[56px] rounded-2xl text-white text-xs font-extrabold flex flex-col items-center justify-center gap-0.5 shadow-lg border border-sky-300/60 btn-3d" aria-label="Создать блок">
+                <span class="text-base leading-none">⬜</span>
+                <span>Блок</span>
+            </button>
+            <button id="mBurn" class="triangle-btn-right bg-amber-600/90 w-[68px] h-[56px] rounded-2xl text-white text-xs font-extrabold flex flex-col items-center justify-center gap-0.5 shadow-lg border border-amber-300/60 btn-3d" aria-label="Сжечь блок снизу">
+                <span class="text-base leading-none">🔥</span>
+                <span>Сжечь</span>
             </button>
         </div>
     </div>
@@ -186,8 +226,8 @@
                     <span><b>Строительство в прыжке (E) и сжигание (Пробел):</b> Прыжок ниже на 1 блок, но на <b>E</b> можно ставить облака прямо в прыжке! На <b>Пробел</b> сжигается блок снизу.</span>
                 </div>
                 <div class="flex items-start gap-2">
-                    <span class="text-base">⏳</span>
-                    <span><b>Хрупкие блоки и Метеориты:</b> Облака с трещинами рушатся через 2 сек стояния. Каждые 20–25 м подъёма ровно вниз падает огромный метеорит шириной 2 блока, сжигающий всё на пути!</span>
+                    <span class="text-base">🌬️</span>
+                    <span><b>Высотный ветер и грозовые тучи:</b> Порывы ветра сдвигают космонавта (заранее появляется предупреждение над головой; <b>Щит 🛡️</b> полностью защищает от ветра).</span>
                 </div>
                 <div class="flex items-start gap-2">
                     <span class="text-base">🪂</span>
@@ -398,7 +438,7 @@
         const GOAL_Y = -(GOAL_METERS * PIXELS_PER_METER);
 
         const GRAVITY = 1320;
-        const JUMP_VELOCITY = -505; // Высота прыжка уменьшена на 1 блок
+        const JUMP_VELOCITY = -505;
         const MOVE_SPEED = 270;
         const SAFE_FALL_VELOCITY = 760;
 
@@ -470,6 +510,16 @@
         let levelRefillCooldowns = {};
         let maxReachedMeters = 0;
         let nextMeteorThreshold = 22;
+
+        // Механика ветра (на любой высоте, пауза 5–11 сек, длительность зависит от высоты, щит защищает)
+        const wind = {
+            active: false,
+            warning: false,
+            dir: 1, // 1 — вправо, -1 — влево
+            timer: 5.5,
+            strength: 85,
+            streaks: []
+        };
 
         // --- SCOREBOARD (ТАБЛИЦА РЕКОРДОВ ПО ВЫСОТЕ) ---
         const SCOREBOARD_KEY = 'sky_climb_astronaut_scoreboard_v2';
@@ -557,6 +607,12 @@
             maxReachedMeters = 0;
             nextMeteorThreshold = 20 + Math.floor(Math.random() * 6);
 
+            wind.active = false;
+            wind.warning = false;
+            wind.dir = 1;
+            wind.timer = 5 + Math.random() * 6;
+            wind.streaks = [];
+
             player.x = WORLD_WIDTH / 2 - player.w / 2;
             player.y = GROUND_Y - player.h;
             player.vx = 0;
@@ -612,7 +668,7 @@
             spawnItem(TILE_SIZE * 15.5, GROUND_Y - 22, 'wood', false, null, 2);
             spawnItem(TILE_SIZE * 17.5, GROUND_Y - 22, 'parachute');
 
-            // Генерация стандартных облачных островков по 3–4 блока в ряд на каждом уровне (включая хрупкие на 2 сек)
+            // Генерация стандартных облачных островков по 3–4 блока в ряд на каждом уровне
             const stepY = TILE_SIZE * 1.95;
             let levelIdx = 0;
 
@@ -872,7 +928,6 @@
                 return;
             }
 
-            // Если космонавт занимает область создаваемого блока, аккуратно отталкиваем его назад на ширину блока
             const targetRect = { x: targetX, y: targetY, w: TILE_SIZE, h: TILE_SIZE };
             if (rectIntersect(targetRect, player)) {
                 if (player.facing === 1) {
@@ -1092,7 +1147,8 @@
         function tryJump() {
             if (gameState !== 'playing') return;
             if (player.onGround) {
-                player.vy = JUMP_VELOCITY;
+                const windJumpMult = (wind.active && !player.hasShield) ? 0.9 : 1.0;
+                player.vy = JUMP_VELOCITY * windJumpMult;
                 player.onGround = false;
                 player.parachuteDeployed = false;
                 playSound('jump');
@@ -1140,7 +1196,6 @@
             });
         }
 
-        // Большой метеорит шириной 2 клетки, падающий строго вертикально вниз каждые 20–25 метров набора высоты
         function spawnBigMeteor() {
             const widthPx = TILE_SIZE * 2;
             const startCol = Math.floor(1 + Math.random() * (COLS - 3));
@@ -1278,6 +1333,46 @@
                 if (dangerBannerTimer <= 0) dangerBanner.classList.add('hidden');
             }
 
+            // 0. Обновление высотного ветра (предупреждение заранее + порыв ветра)
+            const currentMetersForWind = Math.max(0, (GROUND_Y - (player.y + player.h)) / PIXELS_PER_METER);
+            wind.timer -= dt;
+            if (wind.timer <= 0) {
+                if (!wind.warning && !wind.active) {
+                    wind.warning = true;
+                    wind.dir = Math.random() < 0.5 ? 1 : -1;
+                    wind.timer = 1.35;
+                } else if (wind.warning) {
+                    wind.warning = false;
+                    wind.active = true;
+                    const heightRatio = Math.min(1, currentMetersForWind / GOAL_METERS);
+                    wind.timer = 1.6 + heightRatio * 3.0;
+                    wind.strength = 80 + heightRatio * 55;
+                } else {
+                    wind.active = false;
+                    wind.warning = false;
+                    wind.timer = 5 + Math.random() * 6;
+                }
+            }
+
+            if (wind.active && Math.random() < 0.45) {
+                const safeScale = viewScale > 0 ? viewScale : 1;
+                wind.streaks.push({
+                    x: wind.dir === 1 ? -60 : WORLD_WIDTH + 60,
+                    y: camera.y + Math.random() * (window.innerHeight / safeScale),
+                    len: 50 + Math.random() * 70,
+                    speed: (420 + Math.random() * 220) * wind.dir,
+                    alpha: 0.25 + Math.random() * 0.35
+                });
+            }
+
+            for (let i = wind.streaks.length - 1; i >= 0; i--) {
+                const st = wind.streaks[i];
+                st.x += st.speed * dt;
+                if (st.x < -140 || st.x > WORLD_WIDTH + 140) {
+                    wind.streaks.splice(i, 1);
+                }
+            }
+
             // 1. Пополнение уровней островками по 3–4 блока при нехватке
             manageCloudLines(dt);
 
@@ -1300,15 +1395,22 @@
                 }
             });
 
-            // 3. Чёткое управление космонавтом без скольжения
+            // 3. Чёткое управление космонавтом без скольжения + сдвиг ветром (если нет щита)
+            const windPush = (wind.active && !player.hasShield)
+                ? wind.dir * wind.strength * (player.onGround ? 0.45 : 1.0)
+                : 0;
+
             if (keys.left && !keys.right) {
-                player.vx = -MOVE_SPEED;
+                player.vx = -MOVE_SPEED + windPush;
                 player.facing = -1;
+                if (player.onGround) player.walkFrame += dt * 14;
             } else if (keys.right && !keys.left) {
-                player.vx = MOVE_SPEED;
+                player.vx = MOVE_SPEED + windPush;
                 player.facing = 1;
+                if (player.onGround) player.walkFrame += dt * 14;
             } else {
-                player.vx = 0;
+                player.vx = windPush;
+                if (player.onGround) player.walkFrame = 0;
             }
 
             // Гравитация и работа парашюта при падении
@@ -1467,7 +1569,7 @@
                 }
             }
 
-            // 5. Периодический спавн дрейфующих материалов (с несколькими зарядами) и снаряжения
+            // 5. Периодический спавн дрейфующих материалов и снаряжения
             driftItemTimer -= dt;
             if (driftItemTimer <= 0) {
                 driftItemTimer = 3.2;
@@ -1592,7 +1694,7 @@
                 }
             }
 
-            // 10. Обновление больших метеоритов (ровно вниз, сжигают все облака шириной 2 клетки)
+            // 10. Обновление больших метеоритов
             for (let i = meteors.length - 1; i >= 0; i--) {
                 const m = meteors[i];
                 if (m.warningTimer > 0) {
@@ -1630,7 +1732,7 @@
                 }
             }
 
-            // 11. Обновление самолётов (с возможностью взрыва и сброса ресурсов)
+            // 11. Обновление самолётов
             for (let i = airplanes.length - 1; i >= 0; i--) {
                 const p = airplanes[i];
                 p.x += p.vx * dt;
@@ -1682,8 +1784,9 @@
             }
 
             // 13. Обновление камеры с учётом масштаба мобильного экрана
-            const logicalW = window.innerWidth / viewScale;
-            const logicalH = window.innerHeight / viewScale;
+            const safeScale = viewScale > 0 ? viewScale : 1;
+            const logicalW = window.innerWidth / safeScale;
+            const logicalH = window.innerHeight / safeScale;
             const isMobile = window.innerWidth < 768;
             const verticalOffsetRatio = isMobile ? 0.52 : 0.62;
 
@@ -1783,8 +1886,9 @@
         }
 
         function drawSkyBackground() {
-            const logicalW = window.innerWidth / viewScale;
-            const logicalH = window.innerHeight / viewScale;
+            const safeScale = viewScale > 0 ? viewScale : 1;
+            const logicalW = Math.max(1, (window.innerWidth || canvas.clientWidth || 600) / safeScale);
+            const logicalH = Math.max(1, (window.innerHeight || canvas.clientHeight || 400) / safeScale);
             const currentMeters = Math.max(0, (GROUND_Y - (player.y + player.h)) / PIXELS_PER_METER);
             const progress = Math.min(1, currentMeters / GOAL_METERS);
 
@@ -1840,7 +1944,7 @@
         }
 
         function drawGround() {
-            const logicalH = window.innerHeight / viewScale;
+            const logicalH = window.innerHeight / (viewScale > 0 ? viewScale : 1);
             if (camera.y + logicalH < GROUND_Y - 10) return;
             ctx.fillStyle = '#15803d';
             ctx.fillRect(0, GROUND_Y, WORLD_WIDTH, 18);
@@ -1851,7 +1955,7 @@
         }
 
         function drawBlocks() {
-            const logicalH = window.innerHeight / viewScale;
+            const logicalH = window.innerHeight / (viewScale > 0 ? viewScale : 1);
             blocks.forEach(b => {
                 if (b.y + b.h < camera.y - 50 || b.y > camera.y + logicalH + 50) return;
 
@@ -1931,52 +2035,41 @@
                         ctx.fillRect(drawX + 6, b.y + 4, (b.w - 12) * (1 - progress), 4);
                     }
                 } else if (b.type === 'lightning') {
-                    // Тёмная грозовая тучка с разрядами молнии, стоящая на облаке
-                    const pulse = 0.75 + 0.25 * Math.sin(worldTime * 14);
-                    ctx.shadowColor = '#facc15';
-                    ctx.shadowBlur = 12 * pulse;
-
-                    // Пышная тёмно-фиолетовая грозовая туча
-                    const cloudGrad = ctx.createLinearGradient(drawX, b.y + 2, drawX, b.y + b.h - 10);
-                    cloudGrad.addColorStop(0, '#475569');
-                    cloudGrad.addColorStop(0.5, '#1e293b');
+                    // Цельная тёмно-грозовая туча без контуров кругов и без прямоугольника снизу
+                    const cloudGrad = ctx.createLinearGradient(drawX, b.y + 4, drawX, b.y + 30);
+                    cloudGrad.addColorStop(0, '#64748b');
+                    cloudGrad.addColorStop(0.55, '#334155');
                     cloudGrad.addColorStop(1, '#0f172a');
                     ctx.fillStyle = cloudGrad;
 
                     ctx.beginPath();
-                    ctx.arc(drawX + 12, b.y + 22, 10, 0, Math.PI * 2);
-                    ctx.arc(cx, b.y + 16, 12, 0, Math.PI * 2);
-                    ctx.arc(drawX + b.w - 12, b.y + 22, 10, 0, Math.PI * 2);
-                    ctx.roundRect(drawX + 4, b.y + 18, b.w - 8, 14, 7);
+                    ctx.arc(drawX + 11, b.y + 21, 9, 0, Math.PI * 2);
+                    ctx.arc(cx, b.y + 22, 10, 0, Math.PI * 2);
+                    ctx.arc(drawX + b.w - 11, b.y + 21, 9, 0, Math.PI * 2);
+                    ctx.arc(drawX + 13, b.y + 13, 9.5, 0, Math.PI * 2);
+                    ctx.arc(cx, b.y + 11, 11.5, 0, Math.PI * 2);
+                    ctx.arc(drawX + b.w - 13, b.y + 13, 9.5, 0, Math.PI * 2);
                     ctx.fill();
 
-                    ctx.strokeStyle = '#64748b';
-                    ctx.lineWidth = 1.5;
-                    ctx.stroke();
-
-                    // Яркий жёлтый разряд молнии, бьющий из тучи вниз
-                    ctx.fillStyle = '#fef08a';
+                    // Разряд молнии снизу периодически вспыхивает
+                    const boltFlash = Math.sin(worldTime * 11 + b.x * 0.7) > 0.2;
+                    ctx.save();
+                    ctx.globalAlpha = boltFlash ? 1.0 : 0.45;
+                    if (boltFlash) {
+                        ctx.shadowColor = '#fef08a';
+                        ctx.shadowBlur = 12;
+                    }
+                    ctx.fillStyle = boltFlash ? '#fef9c3' : '#facc15';
                     ctx.beginPath();
-                    ctx.moveTo(cx + 2, b.y + 24);
-                    ctx.lineTo(cx - 7, b.y + 34);
-                    ctx.lineTo(cx - 1, b.y + 34);
+                    ctx.moveTo(cx + 2, b.y + 23);
+                    ctx.lineTo(cx - 7, b.y + 33);
+                    ctx.lineTo(cx - 1, b.y + 33);
                     ctx.lineTo(cx - 4, b.y + b.h - 1);
-                    ctx.lineTo(cx + 7, b.y + 31);
-                    ctx.lineTo(cx + 1, b.y + 31);
+                    ctx.lineTo(cx + 7, b.y + 30);
+                    ctx.lineTo(cx + 1, b.y + 30);
                     ctx.closePath();
                     ctx.fill();
-                    ctx.shadowBlur = 0;
-
-                    // Маленькие электрические искры вокруг тучки
-                    if (Math.sin(worldTime * 24 + b.x) > 0.15) {
-                        ctx.strokeStyle = '#7dd3fc';
-                        ctx.lineWidth = 1.5;
-                        ctx.beginPath();
-                        ctx.moveTo(drawX + 6, b.y + 14);
-                        ctx.lineTo(drawX + 1, b.y + 19);
-                        ctx.lineTo(drawX + 6, b.y + 24);
-                        ctx.stroke();
-                    }
+                    ctx.restore();
                 } else {
                     const isNatural = b.type === 'natural';
                     ctx.fillStyle = b.inactive
@@ -2026,7 +2119,7 @@
             const burnCell = getBurnTargetCell();
             const burnX = burnCell.col * TILE_SIZE;
             const burnY = burnCell.y;
-            const targetBlock = blocks.find(b => !b.inactive && b.type !== 'goal' && Math.abs(b.x - burnX) < TILE_SIZE * 0.7 && Math.abs(b.y - burnY) < TILE_SIZE * 0.7);
+            const targetBlock = blocks.find(b => !b.inactive && b.type !== 'goal' && b.type !== 'lightning' && Math.abs(b.x - burnX) < TILE_SIZE * 0.7 && Math.abs(b.y - burnY) < TILE_SIZE * 0.7);
             if (targetBlock) {
                 ctx.save();
                 ctx.strokeStyle = 'rgba(251, 146, 60, 0.9)';
@@ -2039,7 +2132,7 @@
         }
 
         function drawItems() {
-            const logicalH = window.innerHeight / viewScale;
+            const logicalH = window.innerHeight / (viewScale > 0 ? viewScale : 1);
             items.forEach(it => {
                 if (it.y < camera.y - 100 || it.y > camera.y + logicalH + 100) return;
                 const bobY = it.y + Math.sin(worldTime * 3.5 + it.bobOffset) * 4;
@@ -2185,7 +2278,6 @@
         }
 
         function drawFallingStars() {
-            const logicalH = window.innerHeight / viewScale;
             fallingStars.forEach(s => {
                 if (s.warningTimer > 0) {
                     const warnY = camera.y + 72;
@@ -2233,7 +2325,7 @@
         }
 
         function drawMeteors() {
-            const logicalH = window.innerHeight / viewScale;
+            const logicalH = window.innerHeight / (viewScale > 0 ? viewScale : 1);
             meteors.forEach(m => {
                 if (m.warningTimer > 0) {
                     const warnY = camera.y + 76;
@@ -2428,7 +2520,6 @@
             ctx.fill();
             ctx.stroke();
 
-            // Гофрированная трубка и раструб пылесоса вперёд-вверх
             ctx.strokeStyle = '#64748b';
             ctx.lineWidth = 3;
             ctx.beginPath();
@@ -2448,7 +2539,6 @@
             ctx.fill();
             ctx.stroke();
 
-            // Лёгкие воздушные волны всасывания перед пылесосом
             const suckWave = (worldTime * 3) % 1;
             ctx.strokeStyle = `rgba(186, 230, 253, ${0.65 * (1 - suckWave)})`;
             ctx.lineWidth = 1.4;
@@ -2470,6 +2560,32 @@
             ctx.fill();
 
             ctx.restore();
+
+            // Предупреждение о ветре или индикатор активного ветра прямо над головой космонавта
+            if (wind.warning || wind.active) {
+                ctx.save();
+                const bob = Math.sin(worldTime * 14) * 2;
+                const badgeY = (player.parachuteDeployed ? -76 : -40) + bob;
+                const isWarn = wind.warning;
+
+                ctx.fillStyle = isWarn ? 'rgba(120, 53, 15, 0.9)' : 'rgba(15, 23, 42, 0.88)';
+                ctx.strokeStyle = isWarn ? '#fbbf24' : '#38bdf8';
+                ctx.lineWidth = 1.6;
+                ctx.beginPath();
+                ctx.roundRect(cx - 25, cy + badgeY - 10, 50, 19, 9.5);
+                ctx.fill();
+                ctx.stroke();
+
+                ctx.fillStyle = isWarn ? '#fef08a' : '#bae6fd';
+                ctx.font = 'bold 11px Rubik, sans-serif';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                const label = isWarn
+                    ? (wind.dir === 1 ? '⚠️🌬️➔' : '⬅🌬️⚠️')
+                    : (wind.dir === 1 ? '🌬️ ➔' : '⬅ 🌬️');
+                ctx.fillText(label, cx, cy + badgeY - 0.5);
+                ctx.restore();
+            }
         }
 
         function drawParticlesAndText() {
@@ -2525,6 +2641,20 @@
             drawAstronaut();
             drawParticlesAndText();
 
+            // Потоки ветра в небе
+            if (wind.streaks.length > 0) {
+                ctx.save();
+                ctx.lineWidth = 2;
+                wind.streaks.forEach(st => {
+                    ctx.strokeStyle = `rgba(186, 230, 253, ${st.alpha})`;
+                    ctx.beginPath();
+                    ctx.moveTo(st.x, st.y);
+                    ctx.lineTo(st.x + st.len, st.y);
+                    ctx.stroke();
+                });
+                ctx.restore();
+            }
+
             ctx.restore();
             ctx.restore();
         }
@@ -2542,14 +2672,14 @@
 
         function handleResize() {
             const dpr = Math.min(window.devicePixelRatio || 1, 2);
-            const w = window.innerWidth;
-            const h = window.innerHeight;
+            const w = Math.max(1, window.innerWidth || canvas.clientWidth || 600);
+            const h = Math.max(1, window.innerHeight || canvas.clientHeight || 400);
             canvas.width = Math.floor(w * dpr);
             canvas.height = Math.floor(h * dpr);
             ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
             const minDesiredWorldWidth = 600;
-            viewScale = w < minDesiredWorldWidth ? (w / minDesiredWorldWidth) : 1;
+            viewScale = w < minDesiredWorldWidth ? Math.max(0.1, w / minDesiredWorldWidth) : 1;
 
             if (gameState !== 'playing') {
                 drawSkyBackground();
