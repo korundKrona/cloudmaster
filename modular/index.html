@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>Путь к звёздному небу — Phaser 3</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/phaser@3.80.1/dist/phaser.min.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;600;800;900&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body class="relative w-full h-full">
+
+    <div id="phaser-container"></div>
+
+    <!-- Верхняя панель статуса (HUD) -->
+    <div id="hud" class="fixed top-0 left-0 right-0 z-10 pointer-events-none flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 safe-top">
+        <div class="hud-glass rounded-2xl px-2.5 py-1.5 sm:px-3.5 sm:py-2 flex flex-wrap items-center gap-2 sm:gap-3 text-white pointer-events-auto">
+            <div class="flex items-center gap-1" id="heartsContainer" title="Здоровье"></div>
+            <div class="h-5 w-px bg-white/20"></div>
+            <div class="flex flex-col">
+                <span class="text-[9px] sm:text-[10px] uppercase tracking-wider text-sky-300 font-semibold">Высота</span>
+                <span id="altitudeText" class="text-xs sm:text-base font-extrabold leading-none">0 / 700 м</span>
+            </div>
+            <div class="h-5 w-px bg-white/20"></div>
+            <div class="flex flex-col" title="Соберите все 6 частей ракеты">
+                <span class="text-[9px] sm:text-[10px] uppercase tracking-wider text-amber-300 font-semibold">Ракета</span>
+                <span id="rocketPartsText" class="text-xs sm:text-base font-extrabold leading-none text-amber-400">🚀 0/6</span>
+            </div>
+            <div class="h-5 w-px bg-white/20 hidden sm:block"></div>
+            <div class="flex items-center gap-1.5">
+                <div id="badgeParachute" class="px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg border text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all opacity-35 border-white/15 bg-slate-800/60" title="Парашют: спасает от падения с высоты">
+                    <span>🪂</span><span class="hidden md:inline">Парашют</span>
+                </div>
+                <div id="badgeShield" class="px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg border text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all opacity-35 border-white/15 bg-slate-800/60" title="Щит: блокирует удар врага и защищает от ветра">
+                    <span>🛡️</span><span class="hidden md:inline">Щит</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="hud-glass rounded-2xl px-2.5 py-1.5 sm:px-3.5 sm:py-2 flex items-center gap-2 sm:gap-3 text-white pointer-events-auto">
+            <div class="flex items-center gap-1" title="Пух (1☁️ + 1🪵 = 1 облако)">
+                <span class="text-sm sm:text-lg">☁️</span>
+                <span id="resFluff" class="font-bold text-xs sm:text-sm">0</span>
+            </div>
+            <div class="flex items-center gap-1" title="Каркас (1☁️ + 1🪵 = 1 облако)">
+                <span class="text-sm sm:text-lg">🪵</span>
+                <span id="resWood" class="font-bold text-xs sm:text-sm">0</span>
+            </div>
+            <div class="h-5 w-px bg-white/20"></div>
+            <div class="flex items-center gap-1 bg-sky-500/25 border border-sky-400/50 rounded-xl px-2 py-0.5 sm:px-2.5 sm:py-1" title="Готовые квадратные облака">
+                <span class="text-sm sm:text-lg">⬜</span>
+                <span id="invNormal" class="font-extrabold text-xs sm:text-sm text-sky-200">6</span>
+            </div>
+        </div>
+
+        <div class="flex items-center gap-1.5 pointer-events-auto">
+            <button id="btnLeaderboard" class="hud-glass text-amber-300 hover:text-amber-200 rounded-xl p-2 sm:p-2.5 text-xs sm:text-sm font-bold btn-3d" title="Таблица рекордов">🏆</button>
+            <button id="btnSound" class="hud-glass text-white rounded-xl p-2 sm:p-2.5 text-xs sm:text-sm font-bold btn-3d" title="Звук">🔊</button>
+            <button id="btnHelp" class="hud-glass text-white rounded-xl px-2.5 py-2 sm:px-3 sm:py-2.5 text-xs sm:text-sm font-bold btn-3d" title="Правила">❓</button>
+        </div>
+    </div>
+
+    <div id="dangerBanner" class="fixed top-16 sm:top-20 left-1/2 -translate-x-1/2 z-10 pointer-events-none hidden">
+        <div id="dangerBannerText" class="px-3.5 py-1.5 rounded-full bg-rose-600/95 border border-rose-300 text-white text-xs sm:text-sm font-extrabold shadow-lg animate-bounce whitespace-nowrap">
+            ⚠️ Внимание!
+        </div>
+    </div>
+
+    <div id="desktopControlsHint" class="fixed bottom-3 left-1/2 -translate-x-1/2 z-10 pointer-events-none hidden lg:flex items-center gap-4 hud-glass px-4 py-2 rounded-full text-xs text-slate-200">
+        <span><b class="text-white">A / D / ◀ ▶</b> — идти</span>
+        <span>•</span>
+        <span><b class="text-white">W / ▲</b> — прыжок</span>
+        <span>•</span>
+        <span><b class="text-sky-300">E</b> — создать блок</span>
+        <span>•</span>
+        <span><b class="text-amber-300">Пробел</b> — сжечь блок снизу</span>
+    </div>
+
+    <div id="mobileControls" class="fixed bottom-0 left-0 right-0 z-10 flex lg:hidden justify-between items-end pointer-events-none safe-bottom">
+        <div class="flex gap-3 pointer-events-auto">
+            <button id="mLeft" class="hud-glass w-16 h-16 rounded-2xl text-white text-2xl font-black flex items-center justify-center shadow-lg border border-white/25 btn-3d" aria-label="Влево">◀</button>
+            <button id="mRight" class="hud-glass w-16 h-16 rounded-2xl text-white text-2xl font-black flex items-center justify-center shadow-lg border border-white/25 btn-3d" aria-label="Вправо">▶</button>
+        </div>
+        <div class="triangle-pad pointer-events-auto">
+            <button id="mBurn" class="triangle-btn-top bg-amber-600/90 w-[68px] h-[56px] rounded-2xl text-white text-xs font-extrabold flex flex-col items-center justify-center gap-0.5 shadow-lg border border-amber-300/60 btn-3d" aria-label="Сжечь блок снизу">
+                <span class="text-base leading-none">🔥</span>
+                <span>Сжечь</span>
+            </button>
+            <button id="mBuild" class="triangle-btn-left bg-sky-600/90 w-[68px] h-[56px] rounded-2xl text-white text-xs font-extrabold flex flex-col items-center justify-center gap-0.5 shadow-lg border border-sky-300/60 btn-3d" aria-label="Создать блок">
+                <span class="text-base leading-none">⬜</span>
+                <span>Блок</span>
+            </button>
+            <button id="mJump" class="triangle-btn-right bg-emerald-600/90 w-[68px] h-[60px] rounded-2xl text-white font-black flex flex-col items-center justify-center shadow-lg border border-emerald-300/60 btn-3d" aria-label="Прыжок">
+                <span class="text-xl leading-none">▲</span>
+                <span class="text-[10px] font-bold uppercase tracking-wider mt-0.5">Прыг</span>
+            </button>
+        </div>
+    </div>
+
+    <div id="overlayModal" class="fixed inset-0 z-30 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+        <div class="max-w-lg w-full bg-slate-900 border border-slate-700/80 rounded-3xl p-5 sm:p-7 text-white shadow-2xl text-center relative overflow-hidden my-auto">
+            <div id="modalIcon" class="text-5xl sm:text-6xl mb-2">👨‍🚀🚀</div>
+            <h1 id="modalTitle" class="text-xl sm:text-3xl font-black tracking-tight mb-2 bg-gradient-to-r from-sky-300 via-white to-amber-200 bg-clip-text text-transparent">
+                Путь к звёздному небу
+            </h1>
+            <p id="modalDesc" class="text-slate-300 text-xs sm:text-base mb-4 leading-relaxed">
+                Помогите космонавту подняться к звёздному небу и собрать <b>6 частей ракеты</b>!
+            </p>
+            <div id="modalRules" class="bg-slate-800/70 rounded-2xl p-3 sm:p-3.5 text-left text-[11px] sm:text-xs text-slate-200 space-y-1.5 mb-4 border border-slate-700/60">
+                <div>🚀 <b>Цель:</b> Соберите 6 частей ракеты и доберитесь до 700 м.</div>
+                <div>⬜ <b>Управление:</b> Прыжок — W/▲, создать блок — E, сжечь блок снизу — Пробел.</div>
+                <div>🌬️ <b>Ветер и тучи:</b> Щит 🛡️ защищает от ветра и ударов.</div>
+            </div>
+            <div id="scoreboardSection" class="hidden bg-slate-800/80 rounded-2xl p-3.5 mb-4 border border-amber-500/30 text-left">
+                <div class="flex items-center justify-between mb-2">
+                    <span class="text-xs font-extrabold uppercase tracking-wider text-amber-300">🏆 Scoreboard</span>
+                    <span id="currentRunBadge" class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-400/30"></span>
+                </div>
+                <div id="scoreboardList" class="space-y-1.5 max-h-40 overflow-y-auto pr-1 text-xs"></div>
+            </div>
+            <div class="flex flex-col sm:flex-row gap-2.5">
+                <button id="btnStart" class="flex-1 py-3 sm:py-3.5 px-5 rounded-2xl font-extrabold text-base sm:text-lg text-slate-950 bg-gradient-to-r from-amber-300 via-yellow-400 to-amber-500 shadow-lg btn-3d goal-glow">
+                    Начать восхождение 🚀
+                </button>
+                <button id="btnShareTg" class="hidden py-3 sm:py-3.5 px-4 rounded-2xl font-extrabold text-sm sm:text-base text-white bg-sky-600 shadow-lg btn-3d">
+                    Поделиться ✈️
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script src="src/config/constants.js"></script>
+    <script src="src/audio/AudioManager.js"></script>
+    <script src="src/storage/ScoreboardStore.js"></script>
+    <script src="src/registries/ItemRegistry.js"></script>
+    <script src="src/registries/EventRegistry.js"></script>
+    <script src="src/scenes/SkyClimbScene.js"></script>
+    <script src="src/main.js"></script>
+</body>
+</html>

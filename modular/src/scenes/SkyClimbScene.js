@@ -1,0 +1,1485 @@
+(function () {
+    const {
+        TILE_SIZE, COLS, WORLD_WIDTH, GROUND_Y, GOAL_METERS,
+        PIXELS_PER_METER, GOAL_Y, GRAVITY, JUMP_VELOCITY,
+        MOVE_SPEED, SAFE_FALL_VELOCITY, ROCKET_PART_DEFS
+    } = window.GameConfig;
+
+    window.inputState = { left: false, right: false, up: false };
+    window.activeScene = null;
+
+    window.SkyClimbScene = class SkyClimbScene extends Phaser.Scene {
+        constructor() {
+            super({ key: 'SkyClimbScene' });
+        }
+
+        create() {
+            window.activeScene = this;
+
+            this.skyGfx = this.add.graphics().setScrollFactor(0).setDepth(0);
+            this.worldGfx = this.add.graphics().setDepth(10);
+            this.fgGfx = this.add.graphics().setDepth(20);
+
+            this.textPool = [];
+            this.textPoolCursor = 0;
+
+            this.lastSkyProgress = -1;
+            this.lastSkyWidth = 0;
+            this.lastSkyHeight = 0;
+            this.hudCache = {
+                hp: -1, meters: -1, parts: -1,
+                parachute: null, shield: null,
+                fluff: -1, wood: -1, normal: -1
+            };
+
+            this.setupEventBus();
+            this.eventDirector = new window.EventDirector(this, window.EVENT_REGISTRY);
+
+            this.cursors = this.input.keyboard.createCursorKeys();
+            this.keyA = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.A);
+            this.keyD = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.D);
+            this.keyW = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.W);
+
+            this.input.keyboard.on('keydown-UP', () => this.tryJump());
+            this.input.keyboard.on('keydown-W', () => this.tryJump());
+            this.input.keyboard.on('keydown-E', (e) => {
+                e.preventDefault();
+                this.tryBuildDiagonalBlock();
+            });
+            this.input.keyboard.on('keydown-SPACE', (e) => {
+                e.preventDefault();
+                this.tryBurnDiagonalBlock();
+            });
+
+            this.gameState = 'menu';
+            this.worldTime = 0;
+            this.screenShake = 0;
+            this.dangerBannerTimer = 0;
+
+            this.scale.on('resize', () => this.handleResize());
+            if (window.tg && typeof window.tg.onEvent === 'function') {
+                window.tg.onEvent('viewportChanged', () => this.handleResize());
+            }
+
+            this.initWorld();
+            this.handleResize();
+            this.renderScene();
+        }
+
+        setupEventBus() {
+            this.events.on('sfx:play', (type) => window.playSound(type));
+            this.events.on('haptic:trigger', (type) => window.triggerHaptic(type));
+            this.events.on('hud:sync', () => this.updateHUD());
+            this.events.on('fx:particles', ({ x, y, color, count }) => this.createParticles(x, y, color, count));
+            this.events.on('fx:text', ({ x, y, text, color }) => this.addFloatingText(x, y, text, color));
+        }
+
+        getWorldText(x, y, text, styleObj) {
+            let txt = this.textPool[this.textPoolCursor];
+            if (!txt) {
+                txt = this.add.text(x, y, text, styleObj).setOrigin(0.5).setDepth(25);
+                txt._cachedStyleKey = styleObj.color + '|' + styleObj.fontSize;
+                this.textPool.push(txt);
+            } else {
+                txt.setPosition(x, y);
+                if (txt.text !== text) txt.setText(text);
+                const styleKey = styleObj.color + '|' + styleObj.fontSize;
+                if (txt._cachedStyleKey !== styleKey) {
+                    txt.setStyle(styleObj);
+                    txt._cachedStyleKey = styleKey;
+                }
+                txt.setAlpha(1);
+                if (!txt.visible) txt.setVisible(true);
+            }
+            this.textPoolCursor++;
+            return txt;
+        }
+
+        resetTextPool() {
+            for (let i = 0; i < this.textPool.length; i++) {
+                if (this.textPool[i].visible) this.textPool[i].setVisible(false);
+            }
+            this.textPoolCursor = 0;
+        }
+
+        handleResize() {
+            const w = Math.max(1, this.scale.width || window.innerWidth || 600);
+            const minDesiredWorldWidth = 600;
+            const zoom = w < minDesiredWorldWidth ? Math.max(0.1, w / minDesiredWorldWidth) : 1;
+            this.cameras.main.setZoom(zoom);
+            this.lastSkyProgress = -1;
+            if (this.gameState !== 'playing') this.drawSkyBackground();
+        }
+
+        initWorld() {
+            this.blocks = [];
+            this.items = [];
+            this.fallingStars = [];
+            this.meteors = [];
+            this.airplanes = [];
+            this.particles = [];
+            this.floatingTexts = [];
+            this.collectedRocketParts = [];
+            this.levelRefillCooldowns = {};
+            this.altitudeLoopBonus = 0;
+            this.lastSkyProgress = -1;
+            this.hudCache.hp = -1;
+
+            this.eventDirector.resetAll();
+            this.driftItemTimer = 1.8;
+            this.gearSpawnTimer = 7.0;
+
+            this.player = {
+                x: WORLD_WIDTH / 2 - 14,
+                y: GROUND_Y - 40,
+                w: 28,
+                h: 40,
+                vx: 0,
+                vy: 0,
+                maxFallVy: 0,
+                onGround: true,
+                facing: 1,
+                hp: 3,
+                maxHp: 3,
+                invulnTimer: 0,
+                walkFrame: 0,
+                hasParachute: false,
+                hasShield: false,
+                parachuteDeployed: false
+            };
+
+            this.resources = { fluff: 0, wood: 0 };
+            this.inventory = { normal: 6 };
+
+            document.getElementById('dangerBanner').classList.add('hidden');
+
+            this.bgStars = [];
+            for (let i = 0; i < 340; i++) {
+                this.bgStars.push({
+                    x: Math.random() * WORLD_WIDTH,
+                    y: GOAL_Y - 500 + Math.random() * (Math.abs(GOAL_Y) + 300),
+                    size: 1 + Math.random() * 2.2
+                });
+            }
+
+            this.bgClouds = [];
+            for (let i = 0; i < 55; i++) {
+                this.bgClouds.push({
+                    x: Math.random() * WORLD_WIDTH,
+                    y: -150 - Math.random() * (Math.abs(GOAL_Y) * 0.8),
+                    w: 75 + Math.random() * 110,
+                    h: 28 + Math.random() * 22,
+                    speed: 7 + Math.random() * 13
+                });
+            }
+
+            this.spawnItem(TILE_SIZE * 2.5, GROUND_Y - 22, 'fluff', false, null, 2);
+            this.spawnItem(TILE_SIZE * 4.5, GROUND_Y - 22, 'wood', false, null, 2);
+            this.spawnItem(TILE_SIZE * 6.5, GROUND_Y - 22, 'bundle', false, null, 4);
+            this.spawnItem(TILE_SIZE * 13.5, GROUND_Y - 22, 'fluff', false, null, 2);
+            this.spawnItem(TILE_SIZE * 15.5, GROUND_Y - 22, 'wood', false, null, 2);
+            this.spawnItem(TILE_SIZE * 17.5, GROUND_Y - 22, 'parachute');
+
+            const stepY = TILE_SIZE * 1.95;
+            let levelIdx = 0;
+
+            for (let y = -stepY; y > GOAL_Y + 90; y -= stepY) {
+                levelIdx++;
+                const gridY = Math.round(y / TILE_SIZE) * TILE_SIZE;
+                const islandsCount = levelIdx < 32 ? 2 : 1;
+                let usedCols = new Set();
+
+                for (let isl = 0; isl < islandsCount; isl++) {
+                    const widthTiles = Math.random() < 0.55 ? 3 : 4;
+                    let startCol = Math.floor(1 + Math.random() * (COLS - widthTiles - 2));
+                    let overlap = false;
+                    for (let c = startCol - 1; c <= startCol + widthTiles; c++) {
+                        if (usedCols.has(c)) overlap = true;
+                    }
+                    if (overlap) continue;
+
+                    const isFragileIsland = levelIdx > 3 && Math.random() < 0.36;
+                    for (let c = startCol; c < startCol + widthTiles; c++) {
+                        usedCols.add(c);
+                        this.blocks.push({
+                            col: c, x: c * TILE_SIZE, y: gridY, w: TILE_SIZE, h: TILE_SIZE,
+                            type: isFragileIsland ? 'fragile' : 'natural',
+                            hp: 1, maxHp: 1, scaleAnim: 1, inactive: false, standTimer: 0
+                        });
+                    }
+
+                    if (!isFragileIsland && levelIdx >= 3 && Math.random() < 0.28) {
+                        const boltCol = startCol + Math.floor(Math.random() * widthTiles);
+                        this.blocks.push({
+                            col: boltCol, x: boltCol * TILE_SIZE, y: gridY - TILE_SIZE, w: TILE_SIZE, h: TILE_SIZE,
+                            type: 'lightning', hp: 1, maxHp: 1, scaleAnim: 1, inactive: false, standTimer: 0
+                        });
+                    }
+
+                    const centerX = (startCol + widthTiles / 2) * TILE_SIZE;
+                    if (Math.random() < 0.55) {
+                        const rType = Math.random() < 0.5 ? 'fluff' : 'wood';
+                        this.spawnItem(centerX, gridY - 22, rType, false, null, 2);
+                    }
+                    if (Math.random() < 0.14) {
+                        const gearType = Math.random() < 0.5 ? 'parachute' : 'shield';
+                        this.spawnItem(centerX + 20, gridY - 22, gearType, false);
+                    }
+                }
+            }
+
+            ROCKET_PART_DEFS.forEach(part => {
+                const targetY = -(part.targetMeters * PIXELS_PER_METER);
+                const gridY = Math.round(targetY / TILE_SIZE) * TILE_SIZE;
+                const islandW = Math.random() < 0.5 ? 3 : 4;
+                const startCol = Math.floor(3 + Math.random() * (COLS - islandW - 6));
+
+                for (let c = startCol; c < startCol + islandW; c++) {
+                    const existingIdx = this.blocks.findIndex(b => b.col === c && Math.abs(b.y - gridY) < TILE_SIZE * 0.8);
+                    if (existingIdx !== -1) this.blocks.splice(existingIdx, 1);
+
+                    this.blocks.push({
+                        col: c, x: c * TILE_SIZE, y: gridY, w: TILE_SIZE, h: TILE_SIZE,
+                        type: 'natural', hp: 1, maxHp: 1, scaleAnim: 1, inactive: false, standTimer: 0
+                    });
+                }
+
+                const partX = (startCol + islandW / 2) * TILE_SIZE;
+                this.spawnItem(partX, gridY - 28, 'rocket_part', false, part);
+            });
+
+            const goalGridY = Math.round(GOAL_Y / TILE_SIZE) * TILE_SIZE;
+            for (let c = 6; c <= 13; c++) {
+                this.blocks.push({
+                    col: c, x: c * TILE_SIZE, y: goalGridY, w: TILE_SIZE, h: TILE_SIZE,
+                    type: 'goal', hp: 999, maxHp: 999, scaleAnim: 1, inactive: false, standTimer: 0
+                });
+            }
+
+            const cam = this.cameras.main;
+            const isMobile = window.innerWidth < 768;
+            const verticalOffsetRatio = isMobile ? 0.52 : 0.62;
+            cam.scrollX = Math.max(0, Math.min(WORLD_WIDTH - cam.worldView.width, this.player.x + this.player.w / 2 - cam.worldView.width / 2));
+            cam.scrollY = this.player.y - cam.worldView.height * verticalOffsetRatio;
+
+            this.updateHUD();
+        }
+
+        spawnItem(x, y, type, drifting = false, rocketMeta = null, amount = 1) {
+            this.items.push({
+                x, y, baseY: y, type, rocketMeta, amount, drifting,
+                vx: drifting ? (Math.random() < 0.5 ? 45 : -45) : 0,
+                bobOffset: Math.random() * Math.PI * 2,
+                collected: false
+            });
+        }
+
+        spawnSlidingCloudIsland(gridY) {
+            const islandLen = Math.random() < 0.5 ? 3 : 4;
+            const fromLeft = Math.random() < 0.5;
+            const targetStartCol = fromLeft
+                ? Math.floor(1 + Math.random() * 5)
+                : Math.floor(COLS - islandLen - 1 - Math.random() * 5);
+            const startOffsetX = fromLeft ? -islandLen * TILE_SIZE - 16 : WORLD_WIDTH + 16;
+
+            for (let i = 0; i < islandLen; i++) {
+                const col = targetStartCol + i;
+                const occupied = this.blocks.some(b => Math.abs(b.y - gridY) < 6 && Math.abs((b.targetX !== undefined ? b.targetX : b.x) - col * TILE_SIZE) < TILE_SIZE * 0.7);
+                if (occupied) continue;
+
+                this.blocks.push({
+                    col, x: startOffsetX + i * TILE_SIZE, y: gridY, w: TILE_SIZE, h: TILE_SIZE,
+                    type: 'natural', hp: 1, maxHp: 1, scaleAnim: 1, inactive: true,
+                    targetX: col * TILE_SIZE, slideSpeed: 135, standTimer: 0
+                });
+            }
+        }
+
+        manageCloudLines() {
+            const stepY = TILE_SIZE * 1.95;
+            const minCheckY = Math.max(GOAL_Y + 90, this.player.y - 520);
+            const maxCheckY = Math.min(-stepY, this.player.y + 320);
+
+            for (let y = -stepY; y > GOAL_Y + 90; y -= stepY) {
+                const gridY = Math.round(y / TILE_SIZE) * TILE_SIZE;
+                if (gridY < minCheckY || gridY > maxCheckY) continue;
+
+                let countOnLine = 0;
+                for (let i = 0; i < this.blocks.length; i++) {
+                    if (Math.abs(this.blocks[i].y - gridY) <= TILE_SIZE * 0.45) countOnLine++;
+                }
+
+                if (countOnLine < 3) {
+                    const lastSpawn = this.levelRefillCooldowns[gridY] || 0;
+                    if (this.worldTime - lastSpawn >= 2.2) {
+                        this.levelRefillCooldowns[gridY] = this.worldTime;
+                        this.spawnSlidingCloudIsland(gridY);
+                    }
+                }
+            }
+        }
+
+        checkAutoCraft() {
+            let craftedAny = false;
+            while (this.resources.fluff >= 1 && this.resources.wood >= 1) {
+                this.resources.fluff -= 1;
+                this.resources.wood -= 1;
+                this.inventory.normal += 1;
+                craftedAny = true;
+            }
+            if (craftedAny) {
+                this.events.emit('sfx:play', 'craft');
+                this.events.emit('haptic:trigger', 'medium');
+                this.events.emit('fx:text', { x: this.player.x + this.player.w / 2, y: this.player.y - 24, text: '+⬜ Облако готово!', color: '#38bdf8' });
+                this.events.emit('fx:particles', { x: this.player.x + this.player.w / 2, y: this.player.y + this.player.h / 2, color: 0x38bdf8, count: 14 });
+            }
+        }
+
+        getBuildTargetCell() {
+            const pCenterX = this.player.x + this.player.w / 2;
+            const pBottomY = this.player.y + this.player.h;
+            const baseCol = Math.floor(pCenterX / TILE_SIZE);
+            const feetGridY = this.player.onGround
+                ? Math.round(pBottomY / TILE_SIZE) * TILE_SIZE
+                : Math.floor((pBottomY + TILE_SIZE * 0.35) / TILE_SIZE) * TILE_SIZE;
+            return { col: baseCol + this.player.facing, y: feetGridY - TILE_SIZE };
+        }
+
+        getBurnTargetCell() {
+            const pCenterX = this.player.x + this.player.w / 2;
+            const pBottomY = this.player.y + this.player.h;
+            const baseCol = Math.floor(pCenterX / TILE_SIZE);
+            const feetGridY = Math.round(pBottomY / TILE_SIZE) * TILE_SIZE;
+            return { col: baseCol + this.player.facing, y: feetGridY };
+        }
+
+        tryBuildDiagonalBlock() {
+            if (this.gameState !== 'playing') return;
+            if (this.inventory.normal <= 0) {
+                this.events.emit('fx:text', { x: this.player.x + this.player.w / 2, y: this.player.y - 16, text: 'Нет облаков! Нужны ☁️+🪵', color: '#f87171' });
+                this.events.emit('haptic:trigger', 'error');
+                return;
+            }
+
+            const target = this.getBuildTargetCell();
+            if (target.col < 0 || target.col >= COLS) return;
+            if (target.y >= GROUND_Y || target.y < GOAL_Y - TILE_SIZE) return;
+
+            const targetX = target.col * TILE_SIZE;
+            const targetY = target.y;
+
+            const occupied = this.blocks.some(b => !b.inactive && Math.abs(b.x - targetX) < TILE_SIZE * 0.8 && Math.abs(b.y - targetY) < TILE_SIZE * 0.8);
+            if (occupied) {
+                this.events.emit('fx:text', { x: targetX + TILE_SIZE / 2, y: targetY - 6, text: 'Клетка занята', color: '#cbd5e1' });
+                return;
+            }
+
+            const targetRect = { x: targetX, y: targetY, w: TILE_SIZE, h: TILE_SIZE };
+            if (this.rectIntersect(targetRect, this.player)) {
+                if (this.player.facing === 1) this.player.x = Math.max(0, targetX - this.player.w - 2);
+                else this.player.x = Math.min(WORLD_WIDTH - this.player.w, targetX + TILE_SIZE + 2);
+            }
+
+            this.inventory.normal--;
+            this.blocks.push({
+                col: target.col, x: targetX, y: targetY, w: TILE_SIZE, h: TILE_SIZE,
+                type: 'normal', hp: 1, maxHp: 1, scaleAnim: 0.2, inactive: false, standTimer: 0
+            });
+
+            this.events.emit('sfx:play', 'place');
+            this.events.emit('haptic:trigger', 'light');
+            this.events.emit('fx:particles', { x: targetX + TILE_SIZE / 2, y: targetY + TILE_SIZE / 2, color: 0xe0f2fe, count: 10 });
+            this.events.emit('hud:sync');
+        }
+
+        tryBurnDiagonalBlock() {
+            if (this.gameState !== 'playing') return;
+            const target = this.getBurnTargetCell();
+            const targetX = target.col * TILE_SIZE;
+            const targetY = target.y;
+
+            const idx = this.blocks.findIndex(b => !b.inactive && b.type !== 'goal' && b.type !== 'lightning' && Math.abs(b.x - targetX) < TILE_SIZE * 0.7 && Math.abs(b.y - targetY) < TILE_SIZE * 0.7);
+            if (idx === -1) {
+                this.events.emit('fx:text', { x: targetX + TILE_SIZE / 2, y: targetY + 12, text: 'Снизу нет блока', color: '#94a3b8' });
+                return;
+            }
+
+            const b = this.blocks[idx];
+            this.blocks.splice(idx, 1);
+
+            this.resources.fluff += 1;
+            this.resources.wood += 1;
+
+            this.events.emit('sfx:play', 'burn');
+            this.events.emit('haptic:trigger', 'medium');
+            this.events.emit('fx:particles', { x: b.x + TILE_SIZE / 2, y: b.y + TILE_SIZE / 2, color: 0xfb923c, count: 14 });
+            this.events.emit('fx:particles', { x: b.x + TILE_SIZE / 2, y: b.y + TILE_SIZE / 2, color: 0xfde047, count: 8 });
+            this.events.emit('fx:text', { x: b.x + TILE_SIZE / 2, y: b.y, text: '+1☁️ +1🪵', color: '#fbbf24' });
+
+            this.checkAutoCraft();
+            this.events.emit('hud:sync');
+        }
+
+        tryJump() {
+            if (this.gameState !== 'playing') return;
+            if (this.player.onGround) {
+                this.player.vy = JUMP_VELOCITY;
+                this.player.onGround = false;
+                this.player.parachuteDeployed = false;
+                this.events.emit('sfx:play', 'jump');
+                this.events.emit('haptic:trigger', 'light');
+                this.events.emit('fx:particles', { x: this.player.x + this.player.w / 2, y: this.player.y + this.player.h, color: 0xffffff, count: 6 });
+            }
+        }
+
+        updateHUD() {
+            const currentMeters = Math.max(0, Math.min(GOAL_METERS, Math.round((GROUND_Y - (this.player.y + this.player.h)) / PIXELS_PER_METER)));
+            const partsCount = this.collectedRocketParts.length;
+            const c = this.hudCache;
+
+            if (c.hp !== this.player.hp) {
+                c.hp = this.player.hp;
+                const hc = document.getElementById('heartsContainer');
+                hc.innerHTML = '';
+                for (let i = 0; i < this.player.maxHp; i++) {
+                    const span = document.createElement('span');
+                    span.textContent = i < this.player.hp ? '❤️' : '🖤';
+                    span.className = 'text-xs sm:text-base transition-transform';
+                    hc.appendChild(span);
+                }
+            }
+
+            if (c.meters !== currentMeters) {
+                c.meters = currentMeters;
+                document.getElementById('altitudeText').textContent = `${currentMeters} / ${GOAL_METERS} м`;
+            }
+
+            if (c.parts !== partsCount) {
+                c.parts = partsCount;
+                document.getElementById('rocketPartsText').textContent = `🚀 ${partsCount}/6`;
+            }
+
+            if (c.parachute !== this.player.hasParachute) {
+                c.parachute = this.player.hasParachute;
+                document.getElementById('badgeParachute').className = this.player.hasParachute
+                    ? 'px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg border text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all opacity-100 border-emerald-400 bg-emerald-500/25 text-emerald-200 shadow-sm'
+                    : 'px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg border text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all opacity-35 border-white/15 bg-slate-800/60 text-slate-400';
+            }
+
+            if (c.shield !== this.player.hasShield) {
+                c.shield = this.player.hasShield;
+                document.getElementById('badgeShield').className = this.player.hasShield
+                    ? 'px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg border text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all opacity-100 border-sky-400 bg-sky-500/25 text-sky-200 shadow-sm'
+                    : 'px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg border text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all opacity-35 border-white/15 bg-slate-800/60 text-slate-400';
+            }
+
+            if (c.fluff !== this.resources.fluff) {
+                c.fluff = this.resources.fluff;
+                document.getElementById('resFluff').textContent = this.resources.fluff;
+            }
+            if (c.wood !== this.resources.wood) {
+                c.wood = this.resources.wood;
+                document.getElementById('resWood').textContent = this.resources.wood;
+            }
+            if (c.normal !== this.inventory.normal) {
+                c.normal = this.inventory.normal;
+                document.getElementById('invNormal').textContent = this.inventory.normal;
+            }
+        }
+
+        showDangerBanner(text) {
+            document.getElementById('dangerBannerText').textContent = text;
+            document.getElementById('dangerBanner').classList.remove('hidden');
+            this.dangerBannerTimer = 2.6;
+        }
+
+        createParticles(x, y, colorHex, count = 8) {
+            for (let i = 0; i < count; i++) {
+                const angle = Math.random() * Math.PI * 2;
+                const speed = 40 + Math.random() * 140;
+                this.particles.push({
+                    x, y,
+                    vx: Math.cos(angle) * speed,
+                    vy: Math.sin(angle) * speed - 40,
+                    size: 3 + Math.random() * 4,
+                    color: colorHex,
+                    alpha: 1,
+                    life: 0.4 + Math.random() * 0.35
+                });
+            }
+        }
+
+        addFloatingText(x, y, text, color = '#ffffff') {
+            this.floatingTexts.push({ x, y, text, color, alpha: 1, life: 1.25 });
+        }
+
+        spawnFallingStar(targetX = null, speedMult = 1) {
+            const cam = this.cameras.main;
+            const x = targetX !== null ? targetX : (24 + Math.random() * (WORLD_WIDTH - 48));
+            const startY = cam.scrollY - 70;
+            const currentMeters = Math.max(0, (GROUND_Y - (this.player.y + this.player.h)) / PIXELS_PER_METER);
+            const heightFactor = 1 + (currentMeters / GOAL_METERS) * 0.65;
+
+            this.fallingStars.push({
+                x, y: startY,
+                vx: (Math.random() - 0.5) * 45,
+                vy: (340 + Math.random() * 140) * heightFactor * speedMult,
+                radius: 13, warningTimer: 0.72, trail: []
+            });
+        }
+
+        spawnBigMeteor() {
+            const cam = this.cameras.main;
+            const widthPx = TILE_SIZE * 2;
+            const startCol = Math.floor(1 + Math.random() * (COLS - 3));
+            this.meteors.push({
+                x: startCol * TILE_SIZE, y: cam.scrollY - 90,
+                w: widthPx, h: widthPx, vy: 420, warningTimer: 1.15, trail: []
+            });
+        }
+
+        spawnAirplane(targetY) {
+            const fromLeft = Math.random() < 0.5;
+            this.airplanes.push({
+                x: fromLeft ? -90 : WORLD_WIDTH + 90,
+                y: targetY, w: 68, h: 26,
+                vx: fromLeft ? 290 : -290,
+                dir: fromLeft ? 1 : -1,
+                willExplode: Math.random() < 0.45,
+                explodeX: WORLD_WIDTH * (0.22 + Math.random() * 0.56),
+                smokeTimer: 0
+            });
+        }
+
+        explodeAirplane(plane) {
+            const cx = plane.x + plane.w / 2;
+            const cy = plane.y + plane.h / 2;
+            this.screenShake = 11;
+            this.events.emit('sfx:play', 'hit');
+            this.events.emit('haptic:trigger', 'heavy');
+            this.events.emit('fx:particles', { x: cx, y: cy, color: 0xf97316, count: 24 });
+            this.events.emit('fx:particles', { x: cx, y: cy, color: 0xfde047, count: 16 });
+            this.events.emit('fx:text', { x: cx, y: cy - 16, text: '💥 Взрыв! Выпали ресурсы!', color: '#fb923c' });
+
+            ['fluff', 'wood', 'fluff'].forEach((dropType, idx) => {
+                this.items.push({
+                    x: cx + (idx - 1) * 26, y: cy, baseY: cy,
+                    type: dropType, rocketMeta: null, amount: 2,
+                    drifting: true, vx: (idx - 1) * 55 + (Math.random() - 0.5) * 25,
+                    bobOffset: Math.random() * Math.PI * 2, collected: false
+                });
+            });
+        }
+
+        damagePlayer(sourceX, reasonText = 'Удар!') {
+            if (this.player.invulnTimer > 0) return;
+
+            if (this.player.hasShield) {
+                this.player.hasShield = false;
+                this.player.invulnTimer = 1.2;
+                this.events.emit('sfx:play', 'shield');
+                this.events.emit('haptic:trigger', 'medium');
+                this.events.emit('fx:particles', { x: this.player.x + this.player.w / 2, y: this.player.y + this.player.h / 2, color: 0x38bdf8, count: 22 });
+                this.events.emit('fx:text', { x: this.player.x + this.player.w / 2, y: this.player.y - 16, text: '🛡️ Щит спас от удара!', color: '#38bdf8' });
+                this.events.emit('hud:sync');
+                return;
+            }
+
+            this.player.hp--;
+            this.player.invulnTimer = 1.5;
+            this.screenShake = 10;
+            this.events.emit('sfx:play', 'hit');
+            this.events.emit('haptic:trigger', 'error');
+            this.events.emit('fx:particles', { x: this.player.x + this.player.w / 2, y: this.player.y + this.player.h / 2, color: 0xef4444, count: 18 });
+            this.events.emit('fx:text', { x: this.player.x + this.player.w / 2, y: this.player.y - 14, text: `💔 ${reasonText}`, color: '#f87171' });
+
+            if (sourceX !== null) {
+                this.player.vy = -260;
+                this.player.vx = (this.player.x + this.player.w / 2 < sourceX) ? -210 : 210;
+            }
+
+            this.events.emit('hud:sync');
+            if (this.player.hp <= 0) this.endGame(false, 'Скафандр получил критические повреждения!');
+        }
+
+        endGame(isWin, customMessage = '') {
+            this.gameState = isWin ? 'win' : 'gameover';
+            const currentMeters = Math.max(0, Math.round((GROUND_Y - (this.player.y + this.player.h)) / PIXELS_PER_METER));
+            const { list, currentId } = window.recordScore(currentMeters, this.collectedRocketParts.length, isWin);
+
+            document.getElementById('modalRules').classList.add('hidden');
+            window.renderScoreboard(list, currentId, currentMeters);
+            document.getElementById('btnShareTg').classList.remove('hidden');
+
+            if (isWin) {
+                this.events.emit('sfx:play', 'win');
+                this.events.emit('haptic:trigger', 'success');
+                document.getElementById('modalIcon').textContent = '🚀🌌🏆';
+                document.getElementById('modalTitle').textContent = 'Ракета собрана! Вы в космосе!';
+                document.getElementById('modalDesc').innerHTML = `Космонавт достиг звёздного неба (<b>${currentMeters} м</b>) и собрал все <b>6 частей ракеты</b>!`;
+                document.getElementById('btnStart').textContent = 'Новый полёт 🚀';
+            } else {
+                this.events.emit('haptic:trigger', 'error');
+                document.getElementById('modalIcon').textContent = '👨‍🚀💫';
+                document.getElementById('modalTitle').textContent = 'Миссия прервана';
+                document.getElementById('modalDesc').innerHTML = `${customMessage}<br>Высота: <b>${currentMeters} м</b> • Деталей ракеты: <b>${this.collectedRocketParts.length}/6</b>.`;
+                document.getElementById('btnStart').textContent = 'Попробовать снова 🔄';
+            }
+            document.getElementById('overlayModal').classList.remove('hidden');
+        }
+
+        handleLanding() {
+            if (this.player.parachuteDeployed) {
+                this.player.hasParachute = false;
+                this.player.parachuteDeployed = false;
+                this.events.emit('sfx:play', 'collect');
+                this.events.emit('haptic:trigger', 'medium');
+                this.events.emit('fx:text', { x: this.player.x + this.player.w / 2, y: this.player.y - 16, text: '🪂 Парашют спас от падения!', color: '#34d399' });
+                this.events.emit('fx:particles', { x: this.player.x + this.player.w / 2, y: this.player.y + this.player.h, color: 0x34d399, count: 14 });
+                this.events.emit('hud:sync');
+                return;
+            }
+            if (this.player.maxFallVy > SAFE_FALL_VELOCITY) {
+                this.damagePlayer(null, 'Сильный удар при падении с высоты!');
+            }
+        }
+
+        collectItem(it) {
+            const def = window.ITEM_REGISTRY[it.type];
+            if (def && typeof def.onCollect === 'function') def.onCollect(this, it);
+            this.events.emit('hud:sync');
+        }
+
+        rectIntersect(a, b) {
+            return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+        }
+
+        update(time, delta) {
+            if (this.gameState !== 'playing') return;
+            const dt = Math.min(0.05, delta / 1000);
+            this.worldTime += dt;
+            const cam = this.cameras.main;
+
+            if (this.screenShake > 0) this.screenShake = Math.max(0, this.screenShake - dt * 35);
+            if (this.player.invulnTimer > 0) this.player.invulnTimer = Math.max(0, this.player.invulnTimer - dt);
+
+            if (this.dangerBannerTimer > 0) {
+                this.dangerBannerTimer -= dt;
+                if (this.dangerBannerTimer <= 0) document.getElementById('dangerBanner').classList.add('hidden');
+            }
+
+            const rawMeters = Math.max(0, (GROUND_Y - (this.player.y + this.player.h)) / PIXELS_PER_METER);
+            const virtualMeters = Math.min(GOAL_METERS, rawMeters + this.altitudeLoopBonus);
+
+            this.eventDirector.updateAll(dt, virtualMeters, rawMeters);
+            this.manageCloudLines();
+
+            for (let i = 0; i < this.blocks.length; i++) {
+                const b = this.blocks[i];
+                if (b.scaleAnim < 1) b.scaleAnim = Math.min(1, b.scaleAnim + dt * 5);
+                if (b.inactive && b.targetX !== undefined) {
+                    const diff = b.targetX - b.x;
+                    const step = (b.slideSpeed || 135) * dt;
+                    if (Math.abs(diff) <= step) {
+                        b.x = b.targetX;
+                        b.inactive = false;
+                        b.scaleAnim = 0.85;
+                        this.createParticles(b.x + TILE_SIZE / 2, b.y + TILE_SIZE / 2, 0xbae6fd, 5);
+                    } else {
+                        b.x += Math.sign(diff) * step;
+                    }
+                }
+            }
+
+            const leftDown = window.inputState.left || this.cursors.left.isDown || this.keyA.isDown;
+            const rightDown = window.inputState.right || this.cursors.right.isDown || this.keyD.isDown;
+            const windPush = window.EVENT_REGISTRY.highAltitudeWind.getHorizontalForce(this);
+
+            if (leftDown && !rightDown) {
+                this.player.vx = -MOVE_SPEED + windPush;
+                this.player.facing = -1;
+                if (this.player.onGround) this.player.walkFrame += dt * 14;
+            } else if (rightDown && !leftDown) {
+                this.player.vx = MOVE_SPEED + windPush;
+                this.player.facing = 1;
+                if (this.player.onGround) this.player.walkFrame += dt * 14;
+            } else {
+                this.player.vx = windPush;
+                if (this.player.onGround) this.player.walkFrame = 0;
+            }
+
+            if (!this.player.onGround && this.player.vy > SAFE_FALL_VELOCITY * 0.72 && this.player.hasParachute) {
+                this.player.parachuteDeployed = true;
+            }
+
+            if (this.player.parachuteDeployed) {
+                this.player.vy += GRAVITY * 0.25 * dt;
+                if (this.player.vy > 210) this.player.vy = 210;
+            } else {
+                this.player.vy += GRAVITY * dt;
+                if (this.player.vy > 1150) this.player.vy = 1150;
+            }
+
+            if (!this.player.onGround && this.player.vy > this.player.maxFallVy) {
+                this.player.maxFallVy = this.player.vy;
+            }
+
+            this.player.x += this.player.vx * dt;
+            if (this.player.x < 0) this.player.x = 0;
+            if (this.player.x + this.player.w > WORLD_WIDTH) this.player.x = WORLD_WIDTH - this.player.w;
+
+            for (let b of this.blocks) {
+                if (b.inactive) continue;
+                if (this.rectIntersect(this.player, b)) {
+                    if (b.type === 'lightning') {
+                        this.damagePlayer(b.x + b.w / 2, 'Удар молнии ⚡!');
+                        continue;
+                    }
+                    if (this.player.vx > 0) this.player.x = b.x - this.player.w;
+                    else if (this.player.vx < 0) this.player.x = b.x + b.w;
+                }
+            }
+
+            const wasOnGround = this.player.onGround;
+            this.player.y += this.player.vy * dt;
+            this.player.onGround = false;
+
+            if (this.player.y + this.player.h >= GROUND_Y) {
+                this.player.y = GROUND_Y - this.player.h;
+                if (!wasOnGround) this.handleLanding();
+                this.player.vy = 0;
+                this.player.maxFallVy = 0;
+                this.player.parachuteDeployed = false;
+                this.player.onGround = true;
+            }
+
+            for (let b of this.blocks) {
+                if (b.inactive) continue;
+                if (this.rectIntersect(this.player, b)) {
+                    if (b.type === 'lightning') {
+                        this.damagePlayer(b.x + b.w / 2, 'Удар молнии ⚡!');
+                        continue;
+                    }
+                    if (this.player.vy > 0) {
+                        this.player.y = b.y - this.player.h;
+                        if (!wasOnGround) this.handleLanding();
+                        this.player.vy = 0;
+                        this.player.maxFallVy = 0;
+                        this.player.parachuteDeployed = false;
+                        this.player.onGround = true;
+
+                        if (b.type === 'goal') {
+                            if (this.collectedRocketParts.length >= ROCKET_PART_DEFS.length) {
+                                this.endGame(true);
+                                return;
+                            } else {
+                                const missing = ROCKET_PART_DEFS.length - this.collectedRocketParts.length;
+                                this.altitudeLoopBonus = GOAL_METERS;
+                                this.lastSkyProgress = -1;
+                                this.player.x = WORLD_WIDTH / 2 - this.player.w / 2;
+                                this.player.y = GROUND_Y - this.player.h;
+                                this.player.vx = 0;
+                                this.player.vy = 0;
+                                this.player.maxFallVy = 0;
+                                this.player.onGround = true;
+                                this.player.parachuteDeployed = false;
+                                this.sameHeightAnchorY = this.player.y;
+                                this.sameHeightTimer = 0;
+                                this.verticalAnchorX = this.player.x + this.player.w / 2;
+                                this.verticalMoveTimer = 0;
+
+                                this.events.emit('sfx:play', 'shield');
+                                this.events.emit('haptic:trigger', 'warning');
+                                this.events.emit('fx:particles', { x: this.player.x + this.player.w / 2, y: this.player.y + this.player.h / 2, color: 0x38bdf8, count: 22 });
+                                this.events.emit('fx:text', { x: this.player.x + this.player.w / 2, y: this.player.y - 20, text: `🔄 Возврат на старт! Осталось ракет: ${missing}/6`, color: '#fde047' });
+                                this.showDangerBanner(`🚀 Не хватает ${missing} ч. ракеты! Возврат на старт (уровень высоты сохранён)`);
+                                this.events.emit('hud:sync');
+                                return;
+                            }
+                        }
+                    } else if (this.player.vy < 0) {
+                        this.player.y = b.y + b.h;
+                        this.player.vy = 0;
+
+                        if (b.type !== 'goal' && b.type !== 'lightning') {
+                            const hitIdx = this.blocks.indexOf(b);
+                            if (hitIdx !== -1) this.blocks.splice(hitIdx, 1);
+                            this.resources.fluff += 1;
+                            this.resources.wood += 1;
+                            this.events.emit('sfx:play', 'burn');
+                            this.events.emit('haptic:trigger', 'medium');
+                            this.events.emit('fx:particles', { x: b.x + TILE_SIZE / 2, y: b.y + TILE_SIZE / 2, color: 0xffffff, count: 14 });
+                            this.events.emit('fx:particles', { x: b.x + TILE_SIZE / 2, y: b.y + TILE_SIZE / 2, color: 0x38bdf8, count: 8 });
+                            this.events.emit('fx:text', { x: b.x + TILE_SIZE / 2, y: b.y, text: '💥 +1☁️ +1🪵', color: '#7dd3fc' });
+                            this.checkAutoCraft();
+                            this.events.emit('hud:sync');
+                            break;
+                        }
+                    }
+                }
+            }
+
+            for (let i = this.blocks.length - 1; i >= 0; i--) {
+                const b = this.blocks[i];
+                if (b.type !== 'fragile' || b.inactive) continue;
+                const isPlayerStanding = this.player.onGround &&
+                    Math.abs((this.player.y + this.player.h) - b.y) <= 4 &&
+                    (this.player.x + this.player.w - 3) > b.x &&
+                    (this.player.x + 3) < (b.x + b.w);
+
+                if (isPlayerStanding) {
+                    b.standTimer = (b.standTimer || 0) + dt;
+                    if (b.standTimer >= 2.0) {
+                        this.createParticles(b.x + TILE_SIZE / 2, b.y + TILE_SIZE / 2, 0xcbd5e1, 14);
+                        this.events.emit('sfx:play', 'burn');
+                        this.events.emit('haptic:trigger', 'light');
+                        this.blocks.splice(i, 1);
+                    }
+                } else {
+                    b.standTimer = Math.max(0, (b.standTimer || 0) - dt * 0.5);
+                }
+            }
+
+            const pHeadX = this.player.x + this.player.w / 2;
+            const pHeadY = this.player.y - 6;
+            for (let i = this.items.length - 1; i >= 0; i--) {
+                const it = this.items[i];
+                const itemDef = window.ITEM_REGISTRY[it.type];
+
+                if (it.drifting) {
+                    it.x += it.vx * dt;
+                    if (it.x < 28 || it.x > WORLD_WIDTH - 28) it.vx *= -1;
+                }
+
+                if (itemDef && itemDef.magnetizable) {
+                    const dx = pHeadX - it.x;
+                    const dy = pHeadY - it.y;
+                    const dist = Math.hypot(dx, dy);
+                    if (dist < 85 && dist > 1) {
+                        const pullSpeed = 165 * (1 - dist / 85);
+                        it.x += (dx / dist) * pullSpeed * dt;
+                        it.y += (dy / dist) * pullSpeed * dt;
+                    }
+                }
+
+                const itemBox = { x: it.x - 18, y: it.y - 18, w: 36, h: 36 };
+                if (this.rectIntersect(this.player, itemBox)) {
+                    this.collectItem(it);
+                    this.items.splice(i, 1);
+                }
+            }
+
+            this.driftItemTimer -= dt;
+            if (this.driftItemTimer <= 0) {
+                this.driftItemTimer = 3.2;
+                const activeDriftingCount = this.items.filter(it => it.drifting && window.ITEM_REGISTRY[it.type]?.isResource).length;
+                if (activeDriftingCount < 2) {
+                    const spawnY = this.player.y - (80 + Math.random() * 240);
+                    if (spawnY > GOAL_Y + 90 && spawnY < -60) {
+                        const spawnX = 60 + Math.random() * (WORLD_WIDTH - 120);
+                        if (Math.random() < 0.35) {
+                            this.spawnItem(spawnX, spawnY, 'bundle', true, null, 3 + Math.floor(Math.random() * 3));
+                        } else {
+                            this.spawnItem(spawnX, spawnY, Math.random() < 0.5 ? 'fluff' : 'wood', true, null, Math.random() < 0.5 ? 2 : 3);
+                        }
+                    }
+                }
+            }
+
+            this.gearSpawnTimer -= dt;
+            if (this.gearSpawnTimer <= 0) {
+                this.gearSpawnTimer = 9.5;
+                const spawnY = this.player.y - (140 + Math.random() * 260);
+                if (spawnY > GOAL_Y + 120 && spawnY < -100) {
+                    const gearEntries = Object.values(window.ITEM_REGISTRY).filter(d => d.isGear);
+                    const totalW = gearEntries.reduce((acc, g) => acc + (g.spawnWeight || 50), 0);
+                    let roll = Math.random() * totalW;
+                    let chosenGear = gearEntries[0]?.id || 'parachute';
+                    for (const g of gearEntries) {
+                        roll -= (g.spawnWeight || 50);
+                        if (roll <= 0) { chosenGear = g.id; break; }
+                    }
+                    this.spawnItem(80 + Math.random() * (WORLD_WIDTH - 160), spawnY, chosenGear, true);
+                }
+            }
+
+            for (let i = this.fallingStars.length - 1; i >= 0; i--) {
+                const s = this.fallingStars[i];
+                if (s.warningTimer > 0) {
+                    s.warningTimer -= dt;
+                    s.y = cam.scrollY - 30;
+                    continue;
+                }
+                s.x += s.vx * dt;
+                s.y += s.vy * dt;
+                s.trail.push({ x: s.x, y: s.y });
+                if (s.trail.length > 8) s.trail.shift();
+
+                const starRect = { x: s.x - s.radius, y: s.y - s.radius, w: s.radius * 2, h: s.radius * 2 };
+                if (this.rectIntersect(starRect, this.player)) {
+                    this.createParticles(s.x, s.y, 0xfacc15, 16);
+                    this.damagePlayer(s.x, 'Попадание падающей звезды!');
+                    this.fallingStars.splice(i, 1);
+                    continue;
+                }
+
+                let hitBlock = false;
+                for (let j = this.blocks.length - 1; j >= 0; j--) {
+                    const b = this.blocks[j];
+                    if (b.inactive) continue;
+                    if (this.rectIntersect(starRect, b)) {
+                        hitBlock = true;
+                        this.createParticles(s.x, s.y, 0xfde047, 14);
+                        if (b.type !== 'goal') {
+                            this.blocks.splice(j, 1);
+                            this.events.emit('sfx:play', 'burn');
+                        }
+                        break;
+                    }
+                }
+
+                if (hitBlock || s.y >= GROUND_Y) {
+                    if (s.y >= GROUND_Y) this.createParticles(s.x, GROUND_Y, 0xfb923c, 12);
+                    this.fallingStars.splice(i, 1);
+                }
+            }
+
+            for (let i = this.meteors.length - 1; i >= 0; i--) {
+                const m = this.meteors[i];
+                if (m.warningTimer > 0) {
+                    m.warningTimer -= dt;
+                    m.y = cam.scrollY - 40;
+                    continue;
+                }
+                m.y += m.vy * dt;
+                m.trail.push({ x: m.x + m.w / 2, y: m.y + m.h / 2 });
+                if (m.trail.length > 12) m.trail.shift();
+
+                const meteorRect = { x: m.x + 4, y: m.y + 4, w: m.w - 8, h: m.h - 8 };
+                if (this.rectIntersect(meteorRect, this.player)) {
+                    this.createParticles(m.x + m.w / 2, m.y + m.h / 2, 0xef4444, 24);
+                    this.damagePlayer(m.x + m.w / 2, 'Прямое попадание метеорита!');
+                }
+
+                for (let j = this.blocks.length - 1; j >= 0; j--) {
+                    const b = this.blocks[j];
+                    if (b.type === 'goal') continue;
+                    if (this.rectIntersect(meteorRect, b)) {
+                        this.createParticles(b.x + TILE_SIZE / 2, b.y + TILE_SIZE / 2, 0xf97316, 14);
+                        this.blocks.splice(j, 1);
+                    }
+                }
+
+                if (m.y >= GROUND_Y) {
+                    this.screenShake = 14;
+                    this.events.emit('sfx:play', 'burn');
+                    this.createParticles(m.x + m.w / 2, GROUND_Y, 0xf97316, 28);
+                    this.meteors.splice(i, 1);
+                }
+            }
+
+            for (let i = this.airplanes.length - 1; i >= 0; i--) {
+                const p = this.airplanes[i];
+                p.x += p.vx * dt;
+                if (p.willExplode) {
+                    p.smokeTimer -= dt;
+                    if (p.smokeTimer <= 0) {
+                        p.smokeTimer = 0.08;
+                        this.createParticles(p.x + p.w / 2, p.y + p.h / 2, 0x94a3b8, 2);
+                    }
+                    if ((p.dir === 1 && p.x >= p.explodeX) || (p.dir === -1 && p.x <= p.explodeX)) {
+                        this.explodeAirplane(p);
+                        this.airplanes.splice(i, 1);
+                        continue;
+                    }
+                }
+                const planeRect = { x: p.x + 6, y: p.y + 4, w: p.w - 12, h: p.h - 8 };
+                if (this.rectIntersect(planeRect, this.player)) {
+                    this.damagePlayer(p.x + p.w / 2, 'Столкновение с самолётом!');
+                    this.airplanes.splice(i, 1);
+                    continue;
+                }
+                if (p.x < -140 || p.x > WORLD_WIDTH + 140) this.airplanes.splice(i, 1);
+            }
+
+            for (let i = this.particles.length - 1; i >= 0; i--) {
+                const pt = this.particles[i];
+                pt.x += pt.vx * dt;
+                pt.y += pt.vy * dt;
+                pt.vy += 260 * dt;
+                pt.life -= dt;
+                pt.alpha = Math.max(0, pt.life * 1.6);
+                if (pt.life <= 0) this.particles.splice(i, 1);
+            }
+
+            for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
+                const ft = this.floatingTexts[i];
+                ft.y -= 32 * dt;
+                ft.life -= dt;
+                ft.alpha = Math.max(0, ft.life);
+                if (ft.life <= 0) this.floatingTexts.splice(i, 1);
+            }
+
+            const logicalW = cam.worldView.width;
+            const logicalH = cam.worldView.height;
+            const isMobile = window.innerWidth < 768;
+            const verticalOffsetRatio = isMobile ? 0.52 : 0.62;
+
+            const targetCamX = Math.max(0, Math.min(WORLD_WIDTH - logicalW, this.player.x + this.player.w / 2 - logicalW / 2));
+            const targetCamY = this.player.y - logicalH * verticalOffsetRatio;
+            cam.scrollX += (targetCamX - cam.scrollX) * Math.min(1, dt * 8);
+            cam.scrollY += (targetCamY - cam.scrollY) * Math.min(1, dt * 8);
+
+            if (this.screenShake > 0) {
+                cam.setFollowOffset((Math.random() - 0.5) * this.screenShake, (Math.random() - 0.5) * this.screenShake);
+            } else {
+                cam.setFollowOffset(0, 0);
+            }
+
+            this.updateHUD();
+            this.renderScene();
+        }
+
+        lerpHexColor(hexA, hexB, t) {
+            const rA = (hexA >> 16) & 255, gA = (hexA >> 8) & 255, bA = hexA & 255;
+            const rB = (hexB >> 16) & 255, gB = (hexB >> 8) & 255, bB = hexB & 255;
+            return (Math.round(rA + (rB - rA) * t) << 16) | (Math.round(gA + (gB - gA) * t) << 8) | Math.round(bA + (bB - bA) * t);
+        }
+
+        drawSkyBackground() {
+            if (!this.player) return;
+            const cam = this.cameras.main;
+            const w = Math.max(1, cam.worldView.width || this.scale.width || 600);
+            const h = Math.max(1, cam.worldView.height || this.scale.height || 400);
+
+            const rawMeters = Math.max(0, (GROUND_Y - (this.player.y + this.player.h)) / PIXELS_PER_METER);
+            const currentMeters = Math.min(GOAL_METERS, rawMeters + this.altitudeLoopBonus);
+            const progress = Math.min(1, currentMeters / GOAL_METERS);
+
+            const quantizedProgress = Math.round(progress * 200) / 200;
+            if (this.lastSkyProgress !== quantizedProgress || Math.abs(this.lastSkyWidth - w) > 2 || Math.abs(this.lastSkyHeight - h) > 2) {
+                this.lastSkyProgress = quantizedProgress;
+                this.lastSkyWidth = w;
+                this.lastSkyHeight = h;
+
+                let topColor, bottomColor;
+                if (progress < 0.35) {
+                    const t = progress / 0.35;
+                    topColor = this.lerpHexColor(0x1d4ed8, 0x3b2868, t);
+                    bottomColor = this.lerpHexColor(0x7dd3fc, 0xf97316, t);
+                } else if (progress < 0.7) {
+                    const t = (progress - 0.35) / 0.35;
+                    topColor = this.lerpHexColor(0x3b2868, 0x090d16, t);
+                    bottomColor = this.lerpHexColor(0xf97316, 0x1e1b4b, t);
+                } else {
+                    const t = (progress - 0.7) / 0.3;
+                    topColor = this.lerpHexColor(0x090d16, 0x02040a, t);
+                    bottomColor = this.lerpHexColor(0x1e1b4b, 0x0f172a, t);
+                }
+
+                this.skyGfx.clear();
+                this.skyGfx.fillGradientStyle(topColor, topColor, bottomColor, bottomColor, 1);
+                this.skyGfx.fillRect(0, 0, w, h);
+            }
+
+            const starAlphaBase = Math.max(0, (progress - 0.2) / 0.6);
+            if (starAlphaBase > 0) {
+                this.worldGfx.fillStyle(0xffffff, starAlphaBase * 0.8);
+                for (let i = 0; i < this.bgStars.length; i++) {
+                    const st = this.bgStars[i];
+                    const wy = st.y + cam.scrollY * 0.35;
+                    if (wy < cam.scrollY - 20 || wy > cam.scrollY + h + 20) continue;
+                    this.worldGfx.fillRect(st.x, wy, st.size, st.size);
+                }
+            }
+
+            const cloudAlpha = Math.max(0, 0.3 * (1 - progress * 1.15));
+            if (cloudAlpha > 0.02) {
+                this.worldGfx.fillStyle(0xffffff, cloudAlpha);
+                for (let i = 0; i < this.bgClouds.length; i++) {
+                    const cl = this.bgClouds[i];
+                    cl.x += cl.speed * 0.016;
+                    if (cl.x > WORLD_WIDTH + 100) cl.x = -120;
+                    const wy = cl.y + cam.scrollY * 0.2;
+                    if (wy < cam.scrollY - 60 || wy > cam.scrollY + h + 60) continue;
+                    this.worldGfx.fillRoundedRect(cl.x, wy, cl.w, cl.h, 16);
+                }
+            }
+        }
+
+        renderScene() {
+            this.resetTextPool();
+            const g = this.worldGfx;
+            const fg = this.fgGfx;
+            g.clear();
+            fg.clear();
+
+            this.drawSkyBackground();
+
+            const cam = this.cameras.main;
+            const viewTop = cam.scrollY - 80;
+            const viewBottom = cam.scrollY + cam.worldView.height + 80;
+
+            g.lineStyle(2, 0xfde047, 0.35);
+            for (let lx = 0; lx < WORLD_WIDTH; lx += 16) {
+                g.beginPath();
+                g.moveTo(lx, GOAL_Y);
+                g.lineTo(lx + 8, GOAL_Y);
+                g.strokePath();
+            }
+
+            if (viewBottom >= GROUND_Y - 10) {
+                g.fillStyle(0x15803d, 1);
+                g.fillRect(0, GROUND_Y, WORLD_WIDTH, 18);
+                g.fillStyle(0x22c55e, 1);
+                g.fillRect(0, GROUND_Y, WORLD_WIDTH, 6);
+                g.fillStyle(0x3f2e21, 1);
+                g.fillRect(0, GROUND_Y + 18, WORLD_WIDTH, 400);
+            }
+
+            for (let i = 0; i < this.blocks.length; i++) {
+                const b = this.blocks[i];
+                if (b.y + b.h < viewTop || b.y > viewBottom) continue;
+
+                const alpha = b.inactive ? 0.45 : 1;
+                let shakeOffsetX = 0;
+                if (b.type === 'fragile' && b.standTimer > 0) {
+                    shakeOffsetX = Math.sin(this.worldTime * 55) * Math.min(3.5, (b.standTimer / 2.0) * 3.5);
+                }
+                const drawX = b.x + shakeOffsetX;
+                const cx = drawX + b.w / 2;
+                const cy = b.y + b.h / 2;
+
+                if (b.type === 'goal') {
+                    g.fillGradientStyle(0xfef08a, 0xfef08a, 0xf59e0b, 0xf59e0b, 1);
+                    g.fillRoundedRect(drawX + 1, b.y + 1, b.w - 2, b.h - 2, 10);
+                    g.lineStyle(2, 0xffffff, 1);
+                    g.strokeRoundedRect(drawX + 1, b.y + 1, b.w - 2, b.h - 2, 10);
+                    this.getWorldText(cx, cy + 1, '★', { fontFamily: 'sans-serif', fontSize: '18px', fontStyle: 'bold', color: '#78350f' });
+                } else if (b.type === 'fragile') {
+                    const progress = Math.min(1, (b.standTimer || 0) / 2.0);
+                    g.fillStyle(progress > 0 ? 0xfed7aa : 0xe2e8f0, progress > 0 ? (0.95 - progress * 0.25) : 0.9);
+                    g.fillRoundedRect(drawX + 1, b.y + 1, b.w - 2, b.h - 2, 10);
+                    g.fillStyle(progress > 0 ? 0xfdba74 : 0x94a3b8, 1);
+                    g.fillRoundedRect(drawX + 2, b.y + b.h - 9, b.w - 4, 8, { tl: 0, tr: 0, bl: 9, br: 9 });
+                    g.lineStyle(2, progress > 0 ? 0xf97316 : 0x64748b, 1);
+                    g.strokeRoundedRect(drawX + 1, b.y + 1, b.w - 2, b.h - 2, 10);
+                } else if (b.type === 'lightning') {
+                    g.fillStyle(0x334155, 1);
+                    g.fillCircle(drawX + 11, b.y + 21, 9);
+                    g.fillCircle(cx, b.y + 22, 10);
+                    g.fillCircle(drawX + b.w - 11, b.y + 21, 9);
+                    g.fillStyle(0x475569, 1);
+                    g.fillCircle(drawX + 13, b.y + 13, 9.5);
+                    g.fillCircle(cx, b.y + 11, 11.5);
+                    g.fillCircle(drawX + b.w - 13, b.y + 13, 9.5);
+
+                    const boltFlash = Math.sin(this.worldTime * 11 + b.x * 0.7) > 0.2;
+                    g.fillStyle(boltFlash ? 0xfef9c3 : 0xfacc15, boltFlash ? 1.0 : 0.45);
+                    g.beginPath();
+                    g.moveTo(cx + 2, b.y + 23);
+                    g.lineTo(cx - 7, b.y + 33);
+                    g.lineTo(cx - 1, b.y + 33);
+                    g.lineTo(cx - 4, b.y + b.h - 1);
+                    g.lineTo(cx + 7, b.y + 30);
+                    g.lineTo(cx + 1, b.y + 30);
+                    g.closePath();
+                    g.fillPath();
+                } else {
+                    const isNatural = b.type === 'natural';
+                    g.fillStyle(b.inactive ? 0xbae6fd : (isNatural ? 0xf1f5f9 : 0xffffff), alpha * (isNatural ? 0.94 : 1));
+                    g.fillRoundedRect(drawX + 1, b.y + 1, b.w - 2, b.h - 2, 10);
+                    g.fillStyle(b.inactive ? 0x7dd3fc : (isNatural ? 0xcbd5e1 : 0xbae6fd), alpha);
+                    g.fillRoundedRect(drawX + 2, b.y + b.h - 9, b.w - 4, 8, { tl: 0, tr: 0, bl: 9, br: 9 });
+                    g.lineStyle(b.inactive ? 1.5 : 2, b.inactive ? 0x38bdf8 : (isNatural ? 0x94a3b8 : 0x38bdf8), alpha);
+                    g.strokeRoundedRect(drawX + 1, b.y + 1, b.w - 2, b.h - 2, 10);
+                }
+            }
+
+            if (this.gameState === 'playing') {
+                const buildCell = this.getBuildTargetCell();
+                if (buildCell.col >= 0 && buildCell.col < COLS && buildCell.y < GROUND_Y) {
+                    const bx = buildCell.col * TILE_SIZE;
+                    const by = buildCell.y;
+                    const occupied = this.blocks.some(b => !b.inactive && Math.abs(b.x - bx) < TILE_SIZE * 0.8 && Math.abs(b.y - by) < TILE_SIZE * 0.8);
+                    if (!occupied) {
+                        g.lineStyle(2, this.inventory.normal > 0 ? 0x38bdf8 : 0xf87171, this.inventory.normal > 0 ? 0.75 : 0.45);
+                        g.strokeRoundedRect(bx + 3, by + 3, TILE_SIZE - 6, TILE_SIZE - 6, 8);
+                    }
+                }
+
+                const burnCell = this.getBurnTargetCell();
+                const burnX = burnCell.col * TILE_SIZE;
+                const burnY = burnCell.y;
+                const targetBlock = this.blocks.find(b => !b.inactive && b.type !== 'goal' && b.type !== 'lightning' && Math.abs(b.x - burnX) < TILE_SIZE * 0.7 && Math.abs(b.y - burnY) < TILE_SIZE * 0.7);
+                if (targetBlock) {
+                    g.lineStyle(2.5, 0xfb923c, 0.9);
+                    g.strokeRoundedRect(targetBlock.x + 2, targetBlock.y + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+                }
+            }
+
+            for (let i = 0; i < this.items.length; i++) {
+                const it = this.items[i];
+                if (it.y < viewTop - 40 || it.y > viewBottom + 40) continue;
+                const bobY = it.y + Math.sin(this.worldTime * 3.5 + it.bobOffset) * 4;
+                const itemDef = window.ITEM_REGISTRY[it.type];
+
+                if (it.type === 'rocket_part' && it.rocketMeta) {
+                    const pulse = 0.7 + 0.3 * Math.sin(this.worldTime * 4.5 + it.bobOffset);
+                    g.fillStyle(0xfde047, 0.28 * pulse);
+                    g.fillCircle(it.x, bobY, 34);
+                    g.fillStyle(0xffffff, 0.85);
+                    g.fillCircle(it.x, bobY, 16);
+                    g.lineStyle(2.5, 0xfef08a, 0.65 + 0.35 * pulse);
+                    g.strokeCircle(it.x, bobY, 21 + Math.sin(this.worldTime * 5) * 2.5);
+
+                    const id = it.rocketMeta.id;
+                    if (id === 'body1' || id === 'body2') {
+                        g.fillStyle(id === 'body1' ? 0xf8fafc : 0xe2e8f0, 1);
+                        g.lineStyle(2, 0x334155, 1);
+                        g.fillRoundedRect(it.x - 10, bobY - 14, 20, 28, 4);
+                        g.strokeRoundedRect(it.x - 10, bobY - 14, 20, 28, 4);
+                        g.fillStyle(id === 'body1' ? 0xef4444 : 0x38bdf8, 1);
+                        g.fillCircle(it.x, bobY, 5);
+                    } else if (id === 'wingL' || id === 'wingR') {
+                        g.fillStyle(0xef4444, 1);
+                        g.lineStyle(2, 0x7f1d1d, 1);
+                        g.beginPath();
+                        if (id === 'wingL') {
+                            g.moveTo(it.x + 8, bobY - 12); g.lineTo(it.x - 12, bobY + 12); g.lineTo(it.x + 8, bobY + 12);
+                        } else {
+                            g.moveTo(it.x - 8, bobY - 12); g.lineTo(it.x + 12, bobY + 12); g.lineTo(it.x - 8, bobY + 12);
+                        }
+                        g.closePath(); g.fillPath(); g.strokePath();
+                    } else if (id === 'engine') {
+                        g.fillStyle(0x64748b, 1);
+                        g.lineStyle(2, 0x1e293b, 1);
+                        g.beginPath();
+                        g.moveTo(it.x - 8, bobY - 10); g.lineTo(it.x + 8, bobY - 10);
+                        g.lineTo(it.x + 13, bobY + 10); g.lineTo(it.x - 13, bobY + 10);
+                        g.closePath(); g.fillPath(); g.strokePath();
+                        g.fillStyle(0xf59e0b, 1);
+                        g.fillCircle(it.x, bobY + 11, 6);
+                    } else if (id === 'nose') {
+                        g.fillStyle(0xef4444, 1);
+                        g.lineStyle(2, 0xffffff, 1);
+                        g.beginPath();
+                        g.moveTo(it.x, bobY - 16); g.lineTo(it.x + 12, bobY + 12); g.lineTo(it.x - 12, bobY + 12);
+                        g.closePath(); g.fillPath(); g.strokePath();
+                    }
+                } else {
+                    if (it.drifting) {
+                        g.fillStyle(0xffffff, 0.22);
+                        g.lineStyle(1.5, 0xffffff, 0.65);
+                        g.fillCircle(it.x, bobY, 19);
+                        g.strokeCircle(it.x, bobY, 19);
+                    }
+                    const emoji = itemDef ? itemDef.emoji : '✨';
+                    this.getWorldText(it.x, bobY + 1, emoji, { fontFamily: 'sans-serif', fontSize: '20px', color: '#ffffff' });
+
+                    if (it.amount && it.amount > 1) {
+                        const badgeText = it.type === 'bundle' ? `${it.amount}x2` : `x${it.amount}`;
+                        const wBadge = it.type === 'bundle' ? 24 : 18;
+                        g.fillStyle(it.type === 'bundle' ? 0xf59e0b : 0x0284c7, 1);
+                        g.fillRoundedRect(it.x + 4, bobY + 4, wBadge, 13, 5);
+                        this.getWorldText(it.x + (it.type === 'bundle' ? 16 : 13), bobY + 11, badgeText, {
+                            fontFamily: 'Rubik, sans-serif', fontSize: '9px', fontStyle: 'bold', color: '#ffffff'
+                        });
+                    }
+                }
+            }
+
+            for (let i = 0; i < this.fallingStars.length; i++) {
+                const s = this.fallingStars[i];
+                if (s.warningTimer > 0) {
+                    const warnY = cam.scrollY + 72;
+                    fg.fillStyle(0xef4444, 0.9);
+                    fg.fillCircle(s.x, warnY, 13);
+                    this.getWorldText(s.x, warnY + 1, '!', { fontFamily: 'sans-serif', fontSize: '15px', fontStyle: 'bold', color: '#ffffff' });
+                    continue;
+                }
+                for (let idx = 0; idx < s.trail.length; idx++) {
+                    const t = s.trail[idx];
+                    const ratio = (idx + 1) / s.trail.length;
+                    g.fillStyle(0xfb923c, ratio * 0.5);
+                    g.fillCircle(t.x, t.y, s.radius * ratio * 0.85);
+                }
+                g.fillStyle(0xfef08a, 1);
+                g.lineStyle(2.5, 0xf97316, 1);
+                g.beginPath();
+                const rot = this.worldTime * 8;
+                for (let k = 0; k < 10; k++) {
+                    const r = k % 2 === 0 ? s.radius : s.radius * 0.48;
+                    const ang = rot + (k * Math.PI) / 5;
+                    const px = s.x + Math.cos(ang) * r;
+                    const py = s.y + Math.sin(ang) * r;
+                    if (k === 0) g.moveTo(px, py); else g.lineTo(px, py);
+                }
+                g.closePath(); g.fillPath(); g.strokePath();
+            }
+
+            for (let i = 0; i < this.meteors.length; i++) {
+                const m = this.meteors[i];
+                if (m.warningTimer > 0) {
+                    const warnY = cam.scrollY + 76;
+                    fg.fillStyle(0xef4444, 0.16);
+                    fg.fillRect(m.x, cam.scrollY, m.w, cam.worldView.height);
+                    fg.lineStyle(2, 0xf97316, 0.75);
+                    fg.strokeRect(m.x + 2, warnY, m.w - 4, 28);
+                    this.getWorldText(m.x + m.w / 2, warnY + 14, '⚠️ МЕТЕОРИТ ⚠️', {
+                        fontFamily: 'Rubik, sans-serif', fontSize: '11px', fontStyle: 'bold', color: '#fca5a5'
+                    });
+                    continue;
+                }
+                for (let idx = 0; idx < m.trail.length; idx++) {
+                    const t = m.trail[idx];
+                    const ratio = (idx + 1) / m.trail.length;
+                    g.fillStyle(0xef4444, ratio * 0.45);
+                    g.fillCircle(t.x, t.y, (m.w * 0.46) * ratio);
+                }
+                const cx = m.x + m.w / 2;
+                const cy = m.y + m.h / 2;
+                g.fillStyle(0xf97316, 0.45);
+                g.fillCircle(cx, cy, m.w * 0.58);
+                g.fillStyle(0x7c2d12, 1);
+                g.lineStyle(3, 0xfb923c, 1);
+                g.beginPath();
+                const rot = this.worldTime * 3;
+                for (let k = 0; k < 10; k++) {
+                    const ang = rot + (k * 2 * Math.PI) / 10;
+                    const rad = (m.w * 0.42) * (k % 2 === 0 ? 1.0 : 0.84);
+                    const px = cx + Math.cos(ang) * rad;
+                    const py = cy + Math.sin(ang) * rad;
+                    if (k === 0) g.moveTo(px, py); else g.lineTo(px, py);
+                }
+                g.closePath(); g.fillPath(); g.strokePath();
+            }
+
+            for (let i = 0; i < this.airplanes.length; i++) {
+                const p = this.airplanes[i];
+                const cx = p.x + p.w / 2;
+                const cy = p.y + p.h / 2;
+                const d = p.dir;
+
+                g.fillStyle(p.willExplode ? 0xfed7aa : 0xf1f5f9, 1);
+                g.lineStyle(2, p.willExplode ? 0xea580c : 0x334155, 1);
+                g.fillRoundedRect(cx - 27, cy - 7, 54, 14, 7);
+                g.strokeRoundedRect(cx - 27, cy - 7, 54, 14, 7);
+
+                g.fillStyle(p.willExplode ? 0xf97316 : 0xef4444, 1);
+                g.beginPath();
+                g.moveTo(cx - 26 * d, cy - 7);
+                g.lineTo(cx - 32 * d, cy - 18);
+                g.lineTo(cx - 18 * d, cy - 7);
+                g.closePath(); g.fillPath();
+
+                g.fillStyle(0x38bdf8, 1);
+                g.fillRoundedRect(cx + (d === 1 ? 10 : -21), cy - 5, 11, 6, 3);
+            }
+
+            this.drawAstronaut(g, fg);
+
+            for (let i = 0; i < this.particles.length; i++) {
+                const pt = this.particles[i];
+                fg.fillStyle(pt.color, pt.alpha);
+                fg.fillCircle(pt.x, pt.y, pt.size);
+            }
+
+            for (let i = 0; i < this.floatingTexts.length; i++) {
+                const ft = this.floatingTexts[i];
+                const txt = this.getWorldText(ft.x, ft.y, ft.text, {
+                    fontFamily: 'Rubik, sans-serif', fontSize: '13px', fontStyle: 'bold',
+                    color: ft.color, stroke: '#0f172a', strokeThickness: 3
+                });
+                txt.setAlpha(ft.alpha);
+            }
+
+            if (this.wind && this.wind.streaks.length > 0) {
+                for (let i = 0; i < this.wind.streaks.length; i++) {
+                    const st = this.wind.streaks[i];
+                    fg.lineStyle(2, 0xbae6fd, st.alpha);
+                    fg.beginPath();
+                    fg.moveTo(st.x, st.y);
+                    fg.lineTo(st.x + st.len, st.y);
+                    fg.strokePath();
+                }
+            }
+        }
+
+        drawAstronaut(g, fg) {
+            const p = this.player;
+            if (p.invulnTimer > 0 && Math.floor(this.worldTime * 18) % 2 === 0) return;
+
+            const cx = p.x + p.w / 2;
+            const cy = p.y + p.h / 2;
+            const f = p.facing;
+
+            if (p.parachuteDeployed) {
+                g.lineStyle(1.5, 0xcbd5e1, 1);
+                g.beginPath();
+                g.moveTo(cx - 8, cy - 10); g.lineTo(cx - 24, cy - 46);
+                g.moveTo(cx + 8, cy - 10); g.lineTo(cx + 24, cy - 46);
+                g.strokePath();
+
+                g.fillStyle(0x10b981, 1);
+                g.lineStyle(2, 0xecfdf5, 1);
+                g.slice(cx, cy - 46, 26, Math.PI, 0, false);
+                g.fillPath(); g.strokePath();
+            }
+
+            if (p.hasShield) {
+                g.lineStyle(2.2, 0x38bdf8, 0.55 + 0.25 * Math.sin(this.worldTime * 6));
+                g.fillStyle(0x38bdf8, 0.12);
+                g.fillCircle(cx, cy, 26);
+                g.strokeCircle(cx, cy, 26);
+            }
+
+            g.fillStyle(0xcbd5e1, 1);
+            g.lineStyle(1.8, 0x475569, 1);
+            const packX = f === 1 ? cx - 14 : cx + 7;
+            g.fillRoundedRect(packX, cy - 7, 7, 17, 3);
+            g.strokeRoundedRect(packX, cy - 7, 7, 17, 3);
+
+            const legSwing = Math.sin(p.walkFrame) * 4;
+            g.fillStyle(0xf8fafc, 1);
+            g.fillRoundedRect(cx - 8, cy + 10 + legSwing * f, 7, 10, 3);
+            g.strokeRoundedRect(cx - 8, cy + 10 + legSwing * f, 7, 10, 3);
+            g.fillRoundedRect(cx + 1, cy + 10 - legSwing * f, 7, 10, 3);
+            g.strokeRoundedRect(cx + 1, cy + 10 - legSwing * f, 7, 10, 3);
+
+            g.fillStyle(0xffffff, 1);
+            g.fillRoundedRect(cx - 10, cy - 6, 20, 18, 6);
+            g.strokeRoundedRect(cx - 10, cy - 6, 20, 18, 6);
+
+            g.fillStyle(0x38bdf8, 1);
+            g.fillRect(cx - 5, cy - 2, 10, 6);
+
+            g.fillStyle(0xffffff, 1);
+            g.fillCircle(cx, cy - 13, 11);
+            g.strokeCircle(cx, cy - 13, 11);
+
+            g.fillStyle(0xfbbf24, 1);
+            const visorX = f === 1 ? cx - 2 : cx - 10;
+            g.fillRoundedRect(visorX, cy - 18, 12, 10, 5);
+
+            if (this.wind && (this.wind.warning || this.wind.active)) {
+                const bob = Math.sin(this.worldTime * 14) * 2;
+                const badgeY = (p.parachuteDeployed ? -76 : -40) + bob;
+                const isWarn = this.wind.warning;
+
+                fg.fillStyle(isWarn ? 0x78350f : 0x0f172a, 0.9);
+                fg.lineStyle(1.6, isWarn ? 0xfbbf24 : 0x38bdf8, 1);
+                fg.fillRoundedRect(cx - 25, cy + badgeY - 10, 50, 19, 9.5);
+                fg.strokeRoundedRect(cx - 25, cy + badgeY - 10, 50, 19, 9.5);
+
+                const label = isWarn
+                    ? (this.wind.dir === 1 ? '⚠️🌬️➔' : '⬅🌬️⚠️')
+                    : (this.wind.dir === 1 ? '🌬️ ➔' : '⬅ 🌬️');
+                this.getWorldText(cx, cy + badgeY - 0.5, label, {
+                    fontFamily: 'Rubik, sans-serif', fontSize: '11px', fontStyle: 'bold',
+                    color: isWarn ? '#fef08a' : '#bae6fd'
+                });
+            }
+        }
+    };
+})();
