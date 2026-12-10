@@ -80,15 +80,15 @@ window.ITEM_REGISTRY = {
         id: 'cloud_boots',
         emoji: '🥾',
         isGear: true,
-        spawnWeight: 40,
+        spawnWeight: 20,
         magnetizable: false,
         onCollect(scene, item) {
-            const dur = window.GameConfig.CLOUD_BOOTS_DURATION || 5;
+            const jumps = window.GameConfig.CLOUD_BOOTS_JUMPS || 5;
             const burned = scene.inventory.normal;
             scene.inventory.normal = 0;
             scene.syncCarriedCloud();
 
-            scene.player.cloudBootsTimer = dur;
+            scene.player.cloudBootsJumps = jumps;
             scene.player.bootsCloudSpawnedThisFall = false;
 
             scene.playSfx(burned > 0 ? 'burn' : 'collect');
@@ -96,9 +96,9 @@ window.ITEM_REGISTRY = {
             scene.createParticles(item.x, item.y, 0x38bdf8, 14);
             if (burned > 0) {
                 scene.createParticles(scene.player.x + scene.player.w / 2, scene.player.y, 0xf97316, 14);
-                scene.addFloatingText(item.x, item.y - 14, `+🥾 Ботинки ${dur}с! 🔥 -${burned} бл.`, '#fbbf24');
+                scene.addFloatingText(item.x, item.y - 14, `+🥾 Ботинки (${jumps} пр.)! 🔥 -${burned} бл.`, '#fbbf24');
             } else {
-                scene.addFloatingText(item.x, item.y - 12, `+🥾 Облачные ботинки (${dur}с)!`, '#38bdf8');
+                scene.addFloatingText(item.x, item.y - 12, `+🥾 Облачные ботинки (${jumps} пр.)!`, '#38bdf8');
             }
         }
     },

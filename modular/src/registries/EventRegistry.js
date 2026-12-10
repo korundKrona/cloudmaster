@@ -58,7 +58,7 @@
             },
             getHorizontalForce(scene) {
                 const w = scene.wind;
-                if (!w.active || scene.player.hasShield) return 0;
+                if (!w.active || scene.player.hasShield || scene.player.cloudBootsJumps > 0) return 0;
                 return w.dir * w.strength * (scene.player.onGround ? 0.45 : 1.0);
             }
         },

@@ -4,7 +4,7 @@
         PIXELS_PER_METER, GOAL_Y, GRAVITY, JUMP_VELOCITY,
         MOVE_SPEED, SAFE_FALL_VELOCITY, COYOTE_TIME,
         JUMP_BUFFER_TIME, THROW_SPEED, MAX_SHIELDS_PER_50M,
-        ROCKET_PART_DEFS
+        MAX_BOOTS_PER_50M, ROCKET_PART_DEFS
     } = window.GameConfig;
 
     const CLOUD_SHAPES = [
@@ -61,7 +61,7 @@
             this.lastSkyZoom = 0;
             this.hudCache = {
                 hp: -1, meters: -1, parts: -1,
-                parachute: null, shieldSecs: -1, bootsSecs: -1,
+                parachute: null, shieldSecs: -1, bootsJumps: -1,
                 fluff: -1, wood: -1, normal: -1,
                 carrying: null, throwDisabled: null
             };
@@ -212,12 +212,13 @@
             this.collectedRocketParts = [];
             this.levelRefillCooldowns = {};
             this.shieldSpawnsByBucket = {};
+            this.bootsSpawnsByBucket = {};
             this.altitudeLoopBonus = 0;
             this.lastSkyProgress = -1;
             this.hudCache.hp = -1;
             this.hudCache.carrying = null;
             this.hudCache.shieldSecs = -1;
-            this.hudCache.bootsSecs = -1;
+            this.hudCache.bootsJumps = -1;
             this.hudCache.throwDisabled = null;
 
             window.inputState.jumpPressed = false;
@@ -247,7 +248,7 @@
                 hasParachute: false,
                 hasShield: false,
                 shieldTimer: 0,
-                cloudBootsTimer: 0,
+                cloudBootsJumps: 0,
                 jumpedSinceGround: false,
                 bootsCloudSpawnedThisFall: false,
                 parachuteDeployed: false,
@@ -416,11 +417,16 @@
         pickRandomGearType(y) {
             const bucket = this.get50mBucket(y);
             const shieldsInBucket = this.shieldSpawnsByBucket[bucket] || 0;
+            const bootsInBucket = this.bootsSpawnsByBucket[bucket] || 0;
             const allowShield = shieldsInBucket < MAX_SHIELDS_PER_50M;
+            const allowBoots = bootsInBucket < MAX_BOOTS_PER_50M;
 
-            const gearEntries = Object.values(window.ITEM_REGISTRY).filter(d =>
-                d.isGear && (d.id !== 'shield' || allowShield)
-            );
+            const gearEntries = Object.values(window.ITEM_REGISTRY).filter(d => {
+                if (!d.isGear) return false;
+                if (d.id === 'shield' && !allowShield) return false;
+                if (d.id === 'cloud_boots' && !allowBoots) return false;
+                return true;
+            });
             const totalW = gearEntries.reduce((acc, g) => acc + (g.spawnWeight || 40), 0);
             let roll = Math.random() * totalW;
             let chosenGear = gearEntries[0]?.id || 'parachute';
@@ -433,6 +439,8 @@
             }
             if (chosenGear === 'shield') {
                 this.shieldSpawnsByBucket[bucket] = shieldsInBucket + 1;
+            } else if (chosenGear === 'cloud_boots') {
+                this.bootsSpawnsByBucket[bucket] = bootsInBucket + 1;
             }
             return chosenGear;
         }
@@ -451,24 +459,25 @@
         spawnCloudUnderBoots() {
             const pCenterX = this.player.x + this.player.w / 2;
             const col = Phaser.Math.Clamp(Math.floor(pCenterX / TILE_SIZE), 0, COLS - 1);
-            const feetY = this.player.y + this.player.h;
-            const gridY = Math.ceil((feetY - 6) / TILE_SIZE) * TILE_SIZE;
-            if (gridY >= GROUND_Y || gridY <= GOAL_Y) return;
+            const targetY = Math.round(this.player.y + this.player.h);
+            if (targetY >= GROUND_Y - 8 || targetY <= GOAL_Y) return false;
 
             const targetX = col * TILE_SIZE;
             const occupied = this.blocks.some(b =>
                 !b.inactive &&
                 Math.abs(b.x - targetX) < TILE_SIZE * 0.7 &&
-                Math.abs(b.y - gridY) < TILE_SIZE * 0.7
+                Math.abs(b.y - targetY) < TILE_SIZE * 0.7
             );
             if (!occupied) {
                 this.blocks.push({
-                    col, x: targetX, y: gridY, w: TILE_SIZE, h: TILE_SIZE,
+                    col, x: targetX, y: targetY, w: TILE_SIZE, h: TILE_SIZE,
                     type: 'normal', hp: 1, maxHp: 1, scaleAnim: 0.25, inactive: false, standTimer: 0
                 });
                 this.playSfx('place');
-                this.createParticles(targetX + TILE_SIZE / 2, gridY + TILE_SIZE / 2, 0x7dd3fc, 10);
+                this.createParticles(targetX + TILE_SIZE / 2, targetY + TILE_SIZE / 2, 0x7dd3fc, 10);
+                return true;
             }
+            return false;
         }
 
         spawnItem(x, y, type, drifting = false, rocketMeta = null, amount = 1) {
@@ -724,7 +733,8 @@
         }
 
         executeJump() {
-            const windJumpMult = (this.wind && this.wind.active && !this.player.hasShield) ? 0.92 : 1.0;
+            const windImmune = this.player.hasShield || this.player.cloudBootsJumps > 0;
+            const windJumpMult = (this.wind && this.wind.active && !windImmune) ? 0.92 : 1.0;
             this.player.vy = JUMP_VELOCITY * windJumpMult;
             this.player.onGround = false;
             this.player.coyoteTimer = 0;
@@ -795,20 +805,20 @@
                 }
             }
 
-            const bootsSecs = this.player.cloudBootsTimer > 0 ? Math.max(1, Math.ceil(this.player.cloudBootsTimer)) : 0;
-            if (c.bootsSecs !== bootsSecs) {
-                c.bootsSecs = bootsSecs;
+            const bootsJumps = Math.max(0, this.player.cloudBootsJumps || 0);
+            if (c.bootsJumps !== bootsJumps) {
+                c.bootsJumps = bootsJumps;
                 const badge = document.getElementById('badgeBoots');
                 const txt = document.getElementById('bootsTimerText');
                 if (badge) {
-                    badge.className = bootsSecs > 0
+                    badge.className = bootsJumps > 0
                         ? 'px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg border text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all opacity-100 border-amber-400 bg-amber-500/25 text-amber-200 shadow-sm'
                         : 'px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg border text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all opacity-35 border-white/15 bg-slate-800/60 text-slate-400';
                 }
                 if (txt) {
-                    txt.textContent = bootsSecs > 0 ? `${bootsSecs}с` : 'Ботинки';
-                    txt.classList.toggle('hidden', bootsSecs <= 0);
-                    txt.classList.toggle('md:inline', bootsSecs <= 0);
+                    txt.textContent = bootsJumps > 0 ? `${bootsJumps} пр.` : 'Ботинки';
+                    txt.classList.toggle('hidden', bootsJumps <= 0);
+                    txt.classList.toggle('md:inline', bootsJumps <= 0);
                 }
             }
 
@@ -1072,12 +1082,6 @@
                     this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 16, '🛡️ Щит разрядился', '#94a3b8');
                 }
             }
-            if (this.player.cloudBootsTimer > 0) {
-                this.player.cloudBootsTimer = Math.max(0, this.player.cloudBootsTimer - dt);
-                if (this.player.cloudBootsTimer <= 0) {
-                    this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 16, '🥾 Ботинки закончились', '#94a3b8');
-                }
-            }
 
             if (this.dangerBannerTimer > 0) {
                 this.dangerBannerTimer -= dt;
@@ -1159,17 +1163,22 @@
                 if (this.player.vy > 1150) this.player.vy = 1150;
             }
 
-            // Облачные ботинки (5с): при начале падения после прыжка ставят облако под игроком
+            // Облачные ботинки (5 прыжков): в верхней точке прыжка создают облако прямо под ногами без падения
             if (
-                this.player.cloudBootsTimer > 0 &&
+                this.player.cloudBootsJumps > 0 &&
                 !this.player.onGround &&
                 this.player.jumpedSinceGround &&
                 !this.player.bootsCloudSpawnedThisFall &&
                 prevVy <= 0 &&
-                this.player.vy > 0
+                this.player.vy >= 0
             ) {
                 this.player.bootsCloudSpawnedThisFall = true;
-                this.spawnCloudUnderBoots();
+                if (this.spawnCloudUnderBoots()) {
+                    this.player.cloudBootsJumps = Math.max(0, this.player.cloudBootsJumps - 1);
+                    if (this.player.cloudBootsJumps <= 0) {
+                        this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 18, '🥾 Ботинки разрядились', '#94a3b8');
+                    }
+                }
             }
 
             if (!this.player.onGround && this.player.vy > this.player.maxFallVy) {
@@ -2076,13 +2085,14 @@
             g.strokeRoundedRect(packX, cy - 7, 7, 17, 3);
 
             const legSwing = Math.sin(p.walkFrame) * 4;
-            const bootFill = p.cloudBootsTimer > 0 ? 0x38bdf8 : 0xf8fafc;
+            const hasBoots = p.cloudBootsJumps > 0;
+            const bootFill = hasBoots ? 0x38bdf8 : 0xf8fafc;
             g.fillStyle(bootFill, 1);
             g.fillRoundedRect(cx - 8, cy + 10 + legSwing * f, 7, 10, 3);
             g.strokeRoundedRect(cx - 8, cy + 10 + legSwing * f, 7, 10, 3);
             g.fillRoundedRect(cx + 1, cy + 10 - legSwing * f, 7, 10, 3);
             g.strokeRoundedRect(cx + 1, cy + 10 - legSwing * f, 7, 10, 3);
-            if (p.cloudBootsTimer > 0) {
+            if (hasBoots) {
                 g.fillStyle(0xfef08a, 0.9);
                 g.fillCircle(cx - 9, cy + 16 + legSwing * f, 2.5);
                 g.fillCircle(cx + 9, cy + 16 - legSwing * f, 2.5);
