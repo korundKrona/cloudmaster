@@ -221,6 +221,7 @@
 
             this.resources = { fluff: 0, wood: 0 };
             this.inventory = { normal: 6 };
+            this.syncCarriedCloud();
 
             document.getElementById('dangerBanner').classList.add('hidden');
 
@@ -254,27 +255,15 @@
             const stepY = TILE_SIZE * 2;
             const goalGridY = Math.round(GOAL_Y / TILE_SIZE) * TILE_SIZE;
             let levelIdx = 0;
-            let prevCenterCol = Math.floor(COLS / 2);
-            const rowIslands = new Map();
 
             for (let gridY = -stepY; gridY >= goalGridY + stepY; gridY -= stepY) {
                 levelIdx++;
                 const islandsCount = levelIdx < 32 ? 2 : 1;
                 let usedCols = new Set();
-                let rowCenterCol = prevCenterCol;
-                const rowList = [];
 
                 for (let isl = 0; isl < islandsCount; isl++) {
                     const widthTiles = Math.random() < 0.55 ? 3 : 4;
-                    let startCol;
-                    if (isl === 0) {
-                        // Первый остров яруса всегда в пределах досягаемости от предыдущего яруса
-                        const minReachCol = Math.max(1, prevCenterCol - 3 - Math.floor(widthTiles / 2));
-                        const maxReachCol = Math.min(COLS - widthTiles - 1, prevCenterCol + 3 - Math.floor(widthTiles / 2));
-                        startCol = Math.floor(minReachCol + Math.random() * Math.max(1, maxReachCol - minReachCol + 1));
-                    } else {
-                        startCol = Math.floor(1 + Math.random() * (COLS - widthTiles - 2));
-                    }
+                    const startCol = Math.floor(1 + Math.random() * (COLS - widthTiles - 2));
 
                     let overlap = false;
                     for (let c = startCol - 1; c <= startCol + widthTiles; c++) {
@@ -282,13 +271,7 @@
                     }
                     if (overlap) continue;
 
-                    if (isl === 0) {
-                        rowCenterCol = Math.round(startCol + widthTiles / 2);
-                    }
-                    rowList.push({ startCol, widthTiles });
-
-                    // На каждом ярусе минимум 1 твёрдый остров: хрупким бывает только дополнительный остров
-                    const isFragileIsland = isl > 0 && levelIdx > 3 && Math.random() < 0.45;
+                    const isFragileIsland = levelIdx > 3 && Math.random() < 0.34;
                     for (let c = startCol; c < startCol + widthTiles; c++) {
                         usedCols.add(c);
                         this.blocks.push({
@@ -298,9 +281,8 @@
                         });
                     }
 
-                    // Молнию ставим с краю острова и только если ширина >= 4, чтобы не перекрывать проход
-                    if (!isFragileIsland && widthTiles >= 4 && levelIdx >= 3 && Math.random() < 0.25) {
-                        const boltCol = Math.random() < 0.5 ? startCol : (startCol + widthTiles - 1);
+                    if (!isFragileIsland && levelIdx >= 3 && Math.random() < 0.26) {
+                        const boltCol = startCol + Math.floor(Math.random() * widthTiles);
                         this.blocks.push({
                             col: boltCol, x: boltCol * TILE_SIZE, y: gridY - TILE_SIZE, w: TILE_SIZE, h: TILE_SIZE,
                             type: 'lightning', hp: 1, maxHp: 1, scaleAnim: 1, inactive: false, standTimer: 0
@@ -317,39 +299,26 @@
                         this.spawnItem(centerX + 20, gridY - 22, gearType, false);
                     }
                 }
-
-                if (rowList.length > 0) {
-                    rowIslands.set(gridY, rowList);
-                    prevCenterCol = rowCenterCol;
-                }
             }
 
             ROCKET_PART_DEFS.forEach(part => {
                 const targetY = -(part.targetMeters * PIXELS_PER_METER);
                 const gridY = Math.round(targetY / stepY) * stepY;
-                const existingRow = rowIslands.get(gridY);
+                const islandW = Math.random() < 0.5 ? 3 : 4;
+                const startCol = Math.floor(3 + Math.random() * (COLS - islandW - 6));
 
-                if (existingRow && existingRow.length > 0) {
-                    const anchor = existingRow[0];
-                    // Убираем возможную молнию на острове с деталью ракеты
-                    const anchorEndCol = anchor.startCol + anchor.widthTiles - 1;
+                for (let c = startCol; c < startCol + islandW; c++) {
                     this.blocks = this.blocks.filter(b =>
-                        !(b.type === 'lightning' && Math.abs(b.y - (gridY - TILE_SIZE)) < 4 && b.col >= anchor.startCol && b.col <= anchorEndCol)
+                        !(b.col === c && (Math.abs(b.y - gridY) < TILE_SIZE * 0.8 || (b.type === 'lightning' && Math.abs(b.y - (gridY - TILE_SIZE)) < 4)))
                     );
-                    const partX = (anchor.startCol + anchor.widthTiles / 2) * TILE_SIZE;
-                    this.spawnItem(partX, gridY - 28, 'rocket_part', false, part);
-                } else {
-                    const islandW = 4;
-                    const startCol = Math.floor(3 + Math.random() * (COLS - islandW - 6));
-                    for (let c = startCol; c < startCol + islandW; c++) {
-                        this.blocks.push({
-                            col: c, x: c * TILE_SIZE, y: gridY, w: TILE_SIZE, h: TILE_SIZE,
-                            type: 'natural', hp: 1, maxHp: 1, scaleAnim: 1, inactive: false, standTimer: 0
-                        });
-                    }
-                    const partX = (startCol + islandW / 2) * TILE_SIZE;
-                    this.spawnItem(partX, gridY - 28, 'rocket_part', false, part);
+                    this.blocks.push({
+                        col: c, x: c * TILE_SIZE, y: gridY, w: TILE_SIZE, h: TILE_SIZE,
+                        type: 'natural', hp: 1, maxHp: 1, scaleAnim: 1, inactive: false, standTimer: 0
+                    });
                 }
+
+                const partX = (startCol + islandW / 2) * TILE_SIZE;
+                this.spawnItem(partX, gridY - 28, 'rocket_part', false, part);
             });
 
             for (let c = 6; c <= 13; c++) {
@@ -374,13 +343,10 @@
 
         spawnSlidingCloudIsland(gridY) {
             const islandLen = Math.random() < 0.5 ? 3 : 4;
-            const playerCol = Math.floor((this.player.x + this.player.w / 2) / TILE_SIZE);
-            const fromLeft = playerCol < COLS / 2;
-            const targetStartCol = Phaser.Math.Clamp(
-                playerCol + Math.floor((Math.random() - 0.5) * 4) - Math.floor(islandLen / 2),
-                1,
-                COLS - islandLen - 1
-            );
+            const fromLeft = Math.random() < 0.5;
+            const targetStartCol = fromLeft
+                ? Math.floor(1 + Math.random() * 5)
+                : Math.floor(COLS - islandLen - 1 - Math.random() * 5);
             const startOffsetX = fromLeft ? -islandLen * TILE_SIZE - 16 : WORLD_WIDTH + 16;
 
             for (let i = 0; i < islandLen; i++) {
@@ -419,6 +385,17 @@
             }
         }
 
+        syncCarriedCloud(preferredType = 'normal') {
+            if (!this.player) return;
+            if (this.inventory.normal > 0) {
+                if (!this.player.carryingCloud) {
+                    this.player.carryingCloud = { type: preferredType };
+                }
+            } else {
+                this.player.carryingCloud = null;
+            }
+        }
+
         checkAutoCraft() {
             let craftedAny = false;
             while (this.resources.fluff >= 1 && this.resources.wood >= 1) {
@@ -428,6 +405,7 @@
                 craftedAny = true;
             }
             if (craftedAny) {
+                this.syncCarriedCloud('normal');
                 this.playSfx('craft');
                 this.triggerHaptic('medium');
                 this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 24, '+⬜ Облако готово!', '#38bdf8');
@@ -445,7 +423,7 @@
             return { col: baseCol + this.player.facing, y: feetGridY - TILE_SIZE };
         }
 
-        getPickupTargetBlock() {
+        getFrontBodyPickupBlock() {
             const pCenterX = this.player.x + this.player.w / 2;
             const pBottomY = this.player.y + this.player.h;
             const baseCol = Math.floor(pCenterX / TILE_SIZE);
@@ -455,12 +433,10 @@
             const feetGridY = this.player.onGround
                 ? Math.round(pBottomY / TILE_SIZE) * TILE_SIZE
                 : Math.floor((pBottomY + TILE_SIZE * 0.35) / TILE_SIZE) * TILE_SIZE;
-
             const isPickable = (b) => !b.inactive && (b.type === 'normal' || b.type === 'natural');
             const frontX = targetCol * TILE_SIZE;
             const bodyY = feetGridY - TILE_SIZE;
 
-            // 1. Сначала проверяем блок перед собой на уровне тела
             let block = this.blocks.find(b =>
                 isPickable(b) &&
                 Math.abs(b.x - frontX) < TILE_SIZE * 0.65 &&
@@ -468,35 +444,68 @@
             );
             if (block) return block;
 
-            // 2. Если игрок уже зашёл на клетку с блоком на уровне тела (one-way)
+            // Если игрок чуть зашёл на клетку с блоком на уровне тела
             const selfX = baseCol * TILE_SIZE;
             block = this.blocks.find(b =>
                 isPickable(b) &&
                 Math.abs(b.x - selfX) < TILE_SIZE * 0.65 &&
                 Math.abs(b.y - bodyY) < TILE_SIZE * 0.65
             );
-            if (block) return block;
+            return block || null;
+        }
 
-            // 3. Если перед лицом пусто — проверяем блок снизу-впереди (под углом)
-            block = this.blocks.find(b =>
+        getDiagonalPickupBlock() {
+            const pCenterX = this.player.x + this.player.w / 2;
+            const pBottomY = this.player.y + this.player.h;
+            const baseCol = Math.floor(pCenterX / TILE_SIZE);
+            const targetCol = baseCol + this.player.facing;
+            if (targetCol < 0 || targetCol >= COLS) return null;
+
+            const feetGridY = this.player.onGround
+                ? Math.round(pBottomY / TILE_SIZE) * TILE_SIZE
+                : Math.floor((pBottomY + TILE_SIZE * 0.35) / TILE_SIZE) * TILE_SIZE;
+            const isPickable = (b) => !b.inactive && (b.type === 'normal' || b.type === 'natural');
+            const frontX = targetCol * TILE_SIZE;
+
+            return this.blocks.find(b =>
                 isPickable(b) &&
                 Math.abs(b.x - frontX) < TILE_SIZE * 0.65 &&
                 Math.abs(b.y - feetGridY) < TILE_SIZE * 0.65
-            );
-            return block || null;
+            ) || null;
+        }
+
+        getPickupTargetBlock() {
+            return this.getFrontBodyPickupBlock() || this.getDiagonalPickupBlock();
         }
 
         tryAction() {
             if (this.gameState !== 'playing') return;
-            if (this.player.carryingCloud) {
-                this.tryPlaceCarriedCloud();
-            } else {
-                this.tryPickupCloud();
+
+            // Умная кнопка: если прямо перед лицом есть облако — всегда подбираем (+1 к блокам)
+            const frontBlock = this.getFrontBodyPickupBlock();
+            if (frontBlock) {
+                this.tryPickupCloud(frontBlock);
+                return;
             }
+
+            // Если перед лицом пусто и есть блоки в руках/запасе — ставим блок (-1)
+            if (this.inventory.normal > 0 && this.player.carryingCloud) {
+                this.tryPlaceCarriedCloud();
+                return;
+            }
+
+            // Если блоков нет — пробуем подобрать снизу-впереди под углом
+            const diagBlock = this.getDiagonalPickupBlock();
+            if (diagBlock) {
+                this.tryPickupCloud(diagBlock);
+                return;
+            }
+
+            this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 16, 'Рядом нет облака', '#94a3b8');
         }
 
-        tryPickupCloud() {
-            const block = this.getPickupTargetBlock();
+        tryPickupCloud(targetBlock = null) {
+            const block = targetBlock || this.getPickupTargetBlock();
             if (!block) {
                 this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 16, 'Рядом нет облака', '#94a3b8');
                 return;
@@ -505,15 +514,16 @@
             const idx = this.blocks.indexOf(block);
             if (idx !== -1) this.blocks.splice(idx, 1);
 
+            this.inventory.normal += 1;
             this.player.carryingCloud = { type: block.type };
             this.playSfx('collect');
             this.triggerHaptic('light');
             this.createParticles(block.x + TILE_SIZE / 2, block.y + TILE_SIZE / 2, 0xe0f2fe, 10);
-            this.addFloatingText(block.x + TILE_SIZE / 2, block.y, '☁️ Взял облако!', '#7dd3fc');
+            this.addFloatingText(block.x + TILE_SIZE / 2, block.y, `+1 ⬜ (${this.inventory.normal})`, '#7dd3fc');
         }
 
         tryPlaceCarriedCloud() {
-            if (!this.player.carryingCloud) return;
+            if (!this.player.carryingCloud || this.inventory.normal <= 0) return;
 
             const target = this.getBuildTargetCell();
             if (target.col < 0 || target.col >= COLS || target.y >= GROUND_Y || target.y < GOAL_Y - TILE_SIZE) {
@@ -533,7 +543,9 @@
             }
 
             const cloudType = this.player.carryingCloud.type || 'normal';
-            this.player.carryingCloud = null;
+            this.inventory.normal = Math.max(0, this.inventory.normal - 1);
+            this.player.carryingCloud = this.inventory.normal > 0 ? { type: 'normal' } : null;
+
             this.blocks.push({
                 col: target.col, x: targetX, y: targetY, w: TILE_SIZE, h: TILE_SIZE,
                 type: cloudType, hp: 1, maxHp: 1, scaleAnim: 0.2, inactive: false, standTimer: 0
@@ -619,16 +631,20 @@
                 document.getElementById('invNormal').textContent = this.inventory.normal;
             }
 
-            const isCarrying = Boolean(this.player.carryingCloud);
-            if (c.carrying !== isCarrying) {
-                c.carrying = isCarrying;
+            const frontPickup = this.getFrontBodyPickupBlock();
+            const actionMode = frontPickup
+                ? 'pickup'
+                : (this.inventory.normal > 0 && this.player.carryingCloud ? 'place' : 'pickup');
+            if (c.carrying !== actionMode) {
+                c.carrying = actionMode;
+                const isPlace = actionMode === 'place';
                 const btn = document.getElementById('mAction');
                 const icon = document.getElementById('mActionIcon');
                 const label = document.getElementById('mActionLabel');
                 if (btn && icon && label) {
-                    btn.classList.toggle('is-carrying', isCarrying);
-                    icon.textContent = isCarrying ? '⬜' : '✋';
-                    label.textContent = isCarrying ? 'Поставить' : 'Взять';
+                    btn.classList.toggle('is-carrying', isPlace);
+                    icon.textContent = isPlace ? '⬜' : '✋';
+                    label.textContent = isPlace ? 'Поставить' : 'Взять';
                 }
             }
         }
@@ -921,9 +937,29 @@
                 this.player.maxFallVy = this.player.vy;
             }
 
+            const prevX = this.player.x;
             this.player.x += this.player.vx * dt;
             if (this.player.x < 0) this.player.x = 0;
             if (this.player.x + this.player.w > WORLD_WIDTH) this.player.x = WORLD_WIDTH - this.player.w;
+
+            // При ходьбе/нахождении сбоку блок твёрдый по X; при прыжке вверх (vy < 0) не цепляется
+            if (this.player.vy >= 0) {
+                for (let i = 0; i < this.blocks.length; i++) {
+                    const b = this.blocks[i];
+                    if (b.inactive || b.type === 'lightning') continue;
+                    const verticalOverlap = (this.player.y + this.player.h) > (b.y + 8) && this.player.y < (b.y + b.h - 4);
+                    if (!verticalOverlap) continue;
+                    if (this.rectIntersect(this.player, b)) {
+                        if (prevX + this.player.w <= b.x + 2) {
+                            this.player.x = b.x - this.player.w;
+                            this.player.vx = 0;
+                        } else if (prevX >= b.x + b.w - 2) {
+                            this.player.x = b.x + b.w;
+                            this.player.vx = 0;
+                        }
+                    }
+                }
+            }
 
             const wasOnGround = this.player.onGround;
             const prevBottom = this.player.y + this.player.h;
@@ -990,7 +1026,7 @@
                         this.player.coyoteTimer = COYOTE_TIME;
                         this.player.jumpBufferTimer = 0;
                         this.player.parachuteDeployed = false;
-                        this.player.carryingCloud = null;
+                        this.player.carryingCloud = this.inventory.normal > 0 ? { type: 'normal' } : null;
                         this.sameHeightAnchorY = this.player.y;
                         this.sameHeightTimer = 0;
                         this.verticalAnchorX = this.player.x + this.player.w / 2;
@@ -1401,7 +1437,11 @@
             }
 
             if (this.gameState === 'playing') {
-                if (this.player.carryingCloud) {
+                const frontPickup = this.getFrontBodyPickupBlock();
+                if (frontPickup) {
+                    g.lineStyle(2.5, 0xfbbf24, 0.9);
+                    g.strokeRoundedRect(frontPickup.x + 2, frontPickup.y + 2, TILE_SIZE - 4, TILE_SIZE - 4, 9);
+                } else if (this.inventory.normal > 0 && this.player.carryingCloud) {
                     const buildCell = this.getBuildTargetCell();
                     const inBounds = buildCell.col >= 0 && buildCell.col < COLS && buildCell.y < GROUND_Y && buildCell.y >= GOAL_Y - TILE_SIZE;
                     if (inBounds) {
@@ -1412,10 +1452,10 @@
                         g.strokeRoundedRect(bx + 3, by + 3, TILE_SIZE - 6, TILE_SIZE - 6, 8);
                     }
                 } else {
-                    const pickupBlock = this.getPickupTargetBlock();
-                    if (pickupBlock) {
+                    const diagPickup = this.getDiagonalPickupBlock();
+                    if (diagPickup) {
                         g.lineStyle(2.5, 0xfbbf24, 0.9);
-                        g.strokeRoundedRect(pickupBlock.x + 2, pickupBlock.y + 2, TILE_SIZE - 4, TILE_SIZE - 4, 9);
+                        g.strokeRoundedRect(diagPickup.x + 2, diagPickup.y + 2, TILE_SIZE - 4, TILE_SIZE - 4, 9);
                     }
                 }
             }
