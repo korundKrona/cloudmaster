@@ -438,7 +438,7 @@
         }
 
         spawnBug(x, y) {
-            const speed = 55 + Math.random() * 25;
+            const speed = 27.5 + Math.random() * 12.5;
             this.bugs.push({
                 x, y, w: 28, h: 22,
                 vx: (Math.random() < 0.5 ? -1 : 1) * speed,
@@ -1369,7 +1369,7 @@
                 }
             }
 
-            // Брошенные блоки: летят горизонтально, разрушаются при встрече с другим блоком или вылете за сцену
+            // Брошенные блоки: летят горизонтально и прилипают к встреченному блоку, либо пропадают за сценой
             for (let i = this.thrownBlocks.length - 1; i >= 0; i--) {
                 const tb = this.thrownBlocks[i];
                 tb.x += tb.vx * dt;
@@ -1385,19 +1385,45 @@
                     continue;
                 }
 
-                let hitOtherBlock = false;
+                let hitBlock = null;
                 for (let j = 0; j < this.blocks.length; j++) {
                     const b = this.blocks[j];
                     if (b.inactive) continue;
                     if (this.rectIntersect(tb, b)) {
-                        hitOtherBlock = true;
+                        hitBlock = b;
                         break;
                     }
                 }
-                if (hitOtherBlock) {
+                if (hitBlock) {
+                    const hitCol = Math.round(hitBlock.x / TILE_SIZE);
+                    const stickCol = tb.vx > 0 ? hitCol - 1 : hitCol + 1;
+                    const stickX = stickCol * TILE_SIZE;
+                    const stickY = hitBlock.y;
+                    const cellOccupied = this.blocks.some(b =>
+                        !b.inactive &&
+                        Math.abs(b.x - stickX) < TILE_SIZE * 0.7 &&
+                        Math.abs(b.y - stickY) < TILE_SIZE * 0.7
+                    );
+
+                    if (stickCol >= 0 && stickCol < COLS && stickY < GROUND_Y && !cellOccupied) {
+                        this.blocks.push({
+                            col: stickCol,
+                            x: stickX,
+                            y: stickY,
+                            w: TILE_SIZE,
+                            h: TILE_SIZE,
+                            type: tb.type || 'normal',
+                            hp: 1,
+                            maxHp: 1,
+                            scaleAnim: 0.4,
+                            inactive: false,
+                            standTimer: 0
+                        });
+                    }
+
                     this.playSfx('place');
-                    this.createParticles(tb.x + tb.w / 2, tb.y + tb.h / 2, 0xe0f2fe, 14);
-                    this.createParticles(tb.x + tb.w / 2, tb.y + tb.h / 2, 0x38bdf8, 8);
+                    this.triggerHaptic('light');
+                    this.createParticles(stickX + TILE_SIZE / 2, stickY + TILE_SIZE / 2, 0xe0f2fe, 12);
                     this.thrownBlocks.splice(i, 1);
                 }
             }

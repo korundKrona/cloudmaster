@@ -13,7 +13,7 @@ window.GameConfig = {
     COYOTE_TIME: 0.12,
     JUMP_BUFFER_TIME: 0.15,
     SHIELD_DURATION: 10,
-    CLOUD_BOOTS_DURATION: 5,
+    CLOUD_BOOTS_DURATION: 10,
     THROW_SPEED: 520,
     MAX_SHIELDS_PER_50M: 2,
     SCOREBOARD_KEY: 'sky_climb_astronaut_scoreboard_phaser_v1',
