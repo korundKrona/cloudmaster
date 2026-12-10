@@ -3,7 +3,7 @@
         TILE_SIZE, COLS, WORLD_WIDTH, GROUND_Y, GOAL_METERS,
         PIXELS_PER_METER, GOAL_Y, GRAVITY, JUMP_VELOCITY,
         MOVE_SPEED, SAFE_FALL_VELOCITY, COYOTE_TIME,
-        JUMP_BUFFER_TIME, CORNER_CORRECTION_PX, ROCKET_PART_DEFS
+        JUMP_BUFFER_TIME, ROCKET_PART_DEFS
     } = window.GameConfig;
 
     window.inputState = {
@@ -253,21 +253,38 @@
 
             const stepY = TILE_SIZE * 1.95;
             let levelIdx = 0;
+            let prevCenterCol = Math.floor(COLS / 2);
 
             for (let y = -stepY; y > GOAL_Y + 90; y -= stepY) {
                 levelIdx++;
                 const gridY = Math.round(y / TILE_SIZE) * TILE_SIZE;
                 const islandsCount = levelIdx < 32 ? 2 : 1;
                 let usedCols = new Set();
+                let placedAnyOnRow = false;
+                let rowCenterCol = prevCenterCol;
 
                 for (let isl = 0; isl < islandsCount; isl++) {
                     const widthTiles = Math.random() < 0.55 ? 3 : 4;
-                    let startCol = Math.floor(1 + Math.random() * (COLS - widthTiles - 2));
+                    let startCol;
+                    if (isl === 0) {
+                        // Первый остров яруса всегда в пределах досягаемости от предыдущего яруса
+                        const minReachCol = Math.max(1, prevCenterCol - 4 - Math.floor(widthTiles / 2));
+                        const maxReachCol = Math.min(COLS - widthTiles - 1, prevCenterCol + 4 - Math.floor(widthTiles / 2));
+                        startCol = Math.floor(minReachCol + Math.random() * Math.max(1, maxReachCol - minReachCol + 1));
+                    } else {
+                        startCol = Math.floor(1 + Math.random() * (COLS - widthTiles - 2));
+                    }
+
                     let overlap = false;
                     for (let c = startCol - 1; c <= startCol + widthTiles; c++) {
                         if (usedCols.has(c)) overlap = true;
                     }
                     if (overlap) continue;
+
+                    placedAnyOnRow = true;
+                    if (isl === 0) {
+                        rowCenterCol = Math.round(startCol + widthTiles / 2);
+                    }
 
                     const isFragileIsland = levelIdx > 3 && Math.random() < 0.36;
                     for (let c = startCol; c < startCol + widthTiles; c++) {
@@ -296,6 +313,10 @@
                         const gearType = Math.random() < 0.5 ? 'parachute' : 'shield';
                         this.spawnItem(centerX + 20, gridY - 22, gearType, false);
                     }
+                }
+
+                if (placedAnyOnRow) {
+                    prevCenterCol = rowCenterCol;
                 }
             }
 
@@ -434,7 +455,16 @@
             );
             if (block) return block;
 
-            // 2. Если перед лицом пусто — проверяем блок снизу-впереди (под углом)
+            // 2. Если игрок уже зашёл на клетку с блоком на уровне тела (one-way)
+            const selfX = baseCol * TILE_SIZE;
+            block = this.blocks.find(b =>
+                isPickable(b) &&
+                Math.abs(b.x - selfX) < TILE_SIZE * 0.65 &&
+                Math.abs(b.y - bodyY) < TILE_SIZE * 0.65
+            );
+            if (block) return block;
+
+            // 3. Если перед лицом пусто — проверяем блок снизу-впереди (под углом)
             block = this.blocks.find(b =>
                 isPickable(b) &&
                 Math.abs(b.x - frontX) < TILE_SIZE * 0.65 &&
@@ -487,12 +517,6 @@
                 this.addFloatingText(targetX + TILE_SIZE / 2, targetY - 6, 'Клетка занята', '#cbd5e1');
                 this.triggerHaptic('error');
                 return;
-            }
-
-            const targetRect = { x: targetX, y: targetY, w: TILE_SIZE, h: TILE_SIZE };
-            if (this.rectIntersect(targetRect, this.player)) {
-                if (this.player.facing === 1) this.player.x = Math.max(0, targetX - this.player.w - 2);
-                else this.player.x = Math.min(WORLD_WIDTH - this.player.w, targetX + TILE_SIZE + 2);
             }
 
             const cloudType = this.player.carryingCloud.type || 'normal';
@@ -851,7 +875,7 @@
                 this.player.walkFrame = 0;
             }
 
-            const accel = this.player.onGround ? 2800 : 1900;
+            const accel = this.player.onGround ? 5000 : 3800;
             const desiredVx = targetMoveVx + windPush;
             const diffVx = desiredVx - this.player.vx;
             const maxStepVx = accel * dt;
@@ -870,9 +894,9 @@
                 if (this.player.vy > 210) this.player.vy = 210;
             } else {
                 let gravMult = 1.0;
-                // Плавное замедление в верхней точке дуги и управляемая высота прыжка при отпускании кнопки
-                if (this.player.vy < -160 && !jumpHeld) {
-                    gravMult = 1.95;
+                // Короткий тап уверенно допрыгивает до следующего яруса (~100 px > 88 px), удержание даёт полный прыжок (~140 px)
+                if (this.player.vy < -220 && !jumpHeld) {
+                    gravMult = 1.45;
                 } else if (!this.player.onGround && Math.abs(this.player.vy) < 95) {
                     gravMult = 0.78;
                 }
@@ -888,23 +912,13 @@
             if (this.player.x < 0) this.player.x = 0;
             if (this.player.x + this.player.w > WORLD_WIDTH) this.player.x = WORLD_WIDTH - this.player.w;
 
-            for (let b of this.blocks) {
-                if (b.inactive) continue;
-                if (this.rectIntersect(this.player, b)) {
-                    if (b.type === 'lightning') {
-                        this.damagePlayer(b.x + b.w / 2, 'Удар молнии ⚡!');
-                        continue;
-                    }
-                    if (this.player.vx > 0) this.player.x = b.x - this.player.w;
-                    else if (this.player.vx < 0) this.player.x = b.x + b.w;
-                }
-            }
-
             const wasOnGround = this.player.onGround;
+            const prevBottom = this.player.y + this.player.h;
             this.player.y += this.player.vy * dt;
+            const nextBottom = this.player.y + this.player.h;
             this.player.onGround = false;
 
-            if (this.player.y + this.player.h >= GROUND_Y) {
+            if (nextBottom >= GROUND_Y) {
                 this.player.y = GROUND_Y - this.player.h;
                 if (!wasOnGround) this.handleLanding();
                 this.player.vy = 0;
@@ -913,88 +927,70 @@
                 this.player.onGround = true;
             }
 
+            // Платформы в стиле Chip & Dale: проницаемы снизу и сбоку, приземление только сверху при vy >= 0
+            const hurtBox = { x: this.player.x + 4, y: this.player.y + 4, w: this.player.w - 8, h: this.player.h - 6 };
+            let landedBlock = null;
+
             for (let i = 0; i < this.blocks.length; i++) {
                 const b = this.blocks[i];
                 if (b.inactive) continue;
-                if (this.rectIntersect(this.player, b)) {
-                    if (b.type === 'lightning') {
+
+                if (b.type === 'lightning') {
+                    if (this.rectIntersect(hurtBox, b)) {
                         this.damagePlayer(b.x + b.w / 2, 'Удар молнии ⚡!');
-                        continue;
                     }
-                    if (this.player.vy > 0) {
-                        this.player.y = b.y - this.player.h;
-                        if (!wasOnGround) this.handleLanding();
+                    continue;
+                }
+
+                if (this.player.vy >= 0) {
+                    const overlapX = (this.player.x + this.player.w) > b.x && this.player.x < (b.x + b.w);
+                    if (overlapX && prevBottom <= b.y + 8 && nextBottom >= b.y) {
+                        if (!landedBlock || b.y < landedBlock.y) {
+                            landedBlock = b;
+                        }
+                    }
+                }
+            }
+
+            if (landedBlock) {
+                this.player.y = landedBlock.y - this.player.h;
+                if (!wasOnGround) this.handleLanding();
+                this.player.vy = 0;
+                this.player.maxFallVy = 0;
+                this.player.parachuteDeployed = false;
+                this.player.onGround = true;
+
+                if (landedBlock.type === 'goal') {
+                    if (this.collectedRocketParts.length >= ROCKET_PART_DEFS.length) {
+                        this.endGame(true);
+                        return;
+                    } else {
+                        const missing = ROCKET_PART_DEFS.length - this.collectedRocketParts.length;
+                        this.altitudeLoopBonus = GOAL_METERS;
+                        this.lastSkyProgress = -1;
+                        this.player.x = WORLD_WIDTH / 2 - this.player.w / 2;
+                        this.player.y = GROUND_Y - this.player.h;
+                        this.player.vx = 0;
                         this.player.vy = 0;
                         this.player.maxFallVy = 0;
-                        this.player.parachuteDeployed = false;
                         this.player.onGround = true;
+                        this.player.coyoteTimer = COYOTE_TIME;
+                        this.player.jumpBufferTimer = 0;
+                        this.player.parachuteDeployed = false;
+                        this.player.carryingCloud = null;
+                        this.sameHeightAnchorY = this.player.y;
+                        this.sameHeightTimer = 0;
+                        this.verticalAnchorX = this.player.x + this.player.w / 2;
+                        this.verticalMoveTimer = 0;
 
-                        if (b.type === 'goal') {
-                            if (this.collectedRocketParts.length >= ROCKET_PART_DEFS.length) {
-                                this.endGame(true);
-                                return;
-                            } else {
-                                const missing = ROCKET_PART_DEFS.length - this.collectedRocketParts.length;
-                                this.altitudeLoopBonus = GOAL_METERS;
-                                this.lastSkyProgress = -1;
-                                this.player.x = WORLD_WIDTH / 2 - this.player.w / 2;
-                                this.player.y = GROUND_Y - this.player.h;
-                                this.player.vx = 0;
-                                this.player.vy = 0;
-                                this.player.maxFallVy = 0;
-                                this.player.onGround = true;
-                                this.player.coyoteTimer = COYOTE_TIME;
-                                this.player.jumpBufferTimer = 0;
-                                this.player.parachuteDeployed = false;
-                                this.player.carryingCloud = null;
-                                this.sameHeightAnchorY = this.player.y;
-                                this.sameHeightTimer = 0;
-                                this.verticalAnchorX = this.player.x + this.player.w / 2;
-                                this.verticalMoveTimer = 0;
-
-                                this.playSfx('shield');
-                                this.triggerHaptic('warning');
-                                this.createParticles(this.player.x + this.player.w / 2, this.player.y + this.player.h / 2, 0x38bdf8, 22);
-                                this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 20, `🔄 Возврат на старт! Осталось ракет: ${missing}/6`, '#fde047');
-                                this.showDangerBanner(`🚀 Не хватает ${missing} ч. ракеты! Возврат на старт (уровень высоты сохранён)`);
-                                this.snapCameraToPlayer();
-                                this.updateHUD();
-                                return;
-                            }
-                        }
-                    } else if (this.player.vy < 0) {
-                        // Коррекция угла при прыжке мимо края блока, чтобы прыжки не срывались
-                        const overlapLeft = (this.player.x + this.player.w) - b.x;
-                        const overlapRight = (b.x + b.w) - this.player.x;
-                        if (overlapLeft > 0 && overlapLeft <= CORNER_CORRECTION_PX) {
-                            const nudgedX = b.x - this.player.w;
-                            if (nudgedX >= 0 && !this.blocks.some(ob => ob !== b && !ob.inactive && this.rectIntersect({ x: nudgedX, y: this.player.y, w: this.player.w, h: this.player.h }, ob))) {
-                                this.player.x = nudgedX;
-                                continue;
-                            }
-                        } else if (overlapRight > 0 && overlapRight <= CORNER_CORRECTION_PX) {
-                            const nudgedX = b.x + b.w;
-                            if (nudgedX + this.player.w <= WORLD_WIDTH && !this.blocks.some(ob => ob !== b && !ob.inactive && this.rectIntersect({ x: nudgedX, y: this.player.y, w: this.player.w, h: this.player.h }, ob))) {
-                                this.player.x = nudgedX;
-                                continue;
-                            }
-                        }
-
-                        this.player.y = b.y + b.h;
-                        this.player.vy = 0;
-
-                        if (b.type !== 'goal' && b.type !== 'lightning') {
-                            this.blocks.splice(i, 1);
-                            this.resources.fluff += 1;
-                            this.resources.wood += 1;
-                            this.playSfx('burn');
-                            this.triggerHaptic('medium');
-                            this.createParticles(b.x + TILE_SIZE / 2, b.y + TILE_SIZE / 2, 0xffffff, 14);
-                            this.createParticles(b.x + TILE_SIZE / 2, b.y + TILE_SIZE / 2, 0x38bdf8, 8);
-                            this.addFloatingText(b.x + TILE_SIZE / 2, b.y, '💥 +1☁️ +1🪵', '#7dd3fc');
-                            this.checkAutoCraft();
-                            break;
-                        }
+                        this.playSfx('shield');
+                        this.triggerHaptic('warning');
+                        this.createParticles(this.player.x + this.player.w / 2, this.player.y + this.player.h / 2, 0x38bdf8, 22);
+                        this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 20, `🔄 Возврат на старт! Осталось ракет: ${missing}/6`, '#fde047');
+                        this.showDangerBanner(`🚀 Не хватает ${missing} ч. ракеты! Возврат на старт (уровень высоты сохранён)`);
+                        this.snapCameraToPlayer();
+                        this.updateHUD();
+                        return;
                     }
                 }
             }
