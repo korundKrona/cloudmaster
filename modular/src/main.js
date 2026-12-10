@@ -74,6 +74,22 @@
         el.addEventListener('lostpointercapture', onUp);
     }
 
+    function resetMobileInput() {
+        if (window.inputState) {
+            window.inputState.left = false;
+            window.inputState.right = false;
+            window.inputState.jumpHeld = false;
+            window.inputState.jumpPressed = false;
+            window.inputState.actionPressed = false;
+        }
+        document.querySelectorAll('#mobileControls .is-pressed').forEach(el => el.classList.remove('is-pressed'));
+    }
+
+    window.addEventListener('blur', resetMobileInput);
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) resetMobileInput();
+    });
+
     setupMobilePointerBtn('mLeft', 'left');
     setupMobilePointerBtn('mRight', 'right');
     setupMobilePointerBtn('mJump', 'jumpHeld', 'jumpPressed');
@@ -98,6 +114,7 @@
     });
 
     btnLeaderboard.addEventListener('click', () => {
+        resetMobileInput();
         if (window.activeScene && window.activeScene.gameState === 'playing') {
             window.activeScene.gameState = 'paused';
         }
@@ -115,6 +132,7 @@
     });
 
     btnHelp.addEventListener('click', () => {
+        resetMobileInput();
         if (window.activeScene && window.activeScene.gameState === 'playing') {
             window.activeScene.gameState = 'paused';
         }

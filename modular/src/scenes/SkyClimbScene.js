@@ -251,25 +251,26 @@
             this.spawnItem(TILE_SIZE * 15.5, GROUND_Y - 22, 'wood', false, null, 2);
             this.spawnItem(TILE_SIZE * 17.5, GROUND_Y - 22, 'parachute');
 
-            const stepY = TILE_SIZE * 1.95;
+            const stepY = TILE_SIZE * 2;
+            const goalGridY = Math.round(GOAL_Y / TILE_SIZE) * TILE_SIZE;
             let levelIdx = 0;
             let prevCenterCol = Math.floor(COLS / 2);
+            const rowIslands = new Map();
 
-            for (let y = -stepY; y > GOAL_Y + 90; y -= stepY) {
+            for (let gridY = -stepY; gridY >= goalGridY + stepY; gridY -= stepY) {
                 levelIdx++;
-                const gridY = Math.round(y / TILE_SIZE) * TILE_SIZE;
                 const islandsCount = levelIdx < 32 ? 2 : 1;
                 let usedCols = new Set();
-                let placedAnyOnRow = false;
                 let rowCenterCol = prevCenterCol;
+                const rowList = [];
 
                 for (let isl = 0; isl < islandsCount; isl++) {
                     const widthTiles = Math.random() < 0.55 ? 3 : 4;
                     let startCol;
                     if (isl === 0) {
                         // Первый остров яруса всегда в пределах досягаемости от предыдущего яруса
-                        const minReachCol = Math.max(1, prevCenterCol - 4 - Math.floor(widthTiles / 2));
-                        const maxReachCol = Math.min(COLS - widthTiles - 1, prevCenterCol + 4 - Math.floor(widthTiles / 2));
+                        const minReachCol = Math.max(1, prevCenterCol - 3 - Math.floor(widthTiles / 2));
+                        const maxReachCol = Math.min(COLS - widthTiles - 1, prevCenterCol + 3 - Math.floor(widthTiles / 2));
                         startCol = Math.floor(minReachCol + Math.random() * Math.max(1, maxReachCol - minReachCol + 1));
                     } else {
                         startCol = Math.floor(1 + Math.random() * (COLS - widthTiles - 2));
@@ -281,12 +282,13 @@
                     }
                     if (overlap) continue;
 
-                    placedAnyOnRow = true;
                     if (isl === 0) {
                         rowCenterCol = Math.round(startCol + widthTiles / 2);
                     }
+                    rowList.push({ startCol, widthTiles });
 
-                    const isFragileIsland = levelIdx > 3 && Math.random() < 0.36;
+                    // На каждом ярусе минимум 1 твёрдый остров: хрупким бывает только дополнительный остров
+                    const isFragileIsland = isl > 0 && levelIdx > 3 && Math.random() < 0.45;
                     for (let c = startCol; c < startCol + widthTiles; c++) {
                         usedCols.add(c);
                         this.blocks.push({
@@ -296,8 +298,9 @@
                         });
                     }
 
-                    if (!isFragileIsland && levelIdx >= 3 && Math.random() < 0.28) {
-                        const boltCol = startCol + Math.floor(Math.random() * widthTiles);
+                    // Молнию ставим с краю острова и только если ширина >= 4, чтобы не перекрывать проход
+                    if (!isFragileIsland && widthTiles >= 4 && levelIdx >= 3 && Math.random() < 0.25) {
+                        const boltCol = Math.random() < 0.5 ? startCol : (startCol + widthTiles - 1);
                         this.blocks.push({
                             col: boltCol, x: boltCol * TILE_SIZE, y: gridY - TILE_SIZE, w: TILE_SIZE, h: TILE_SIZE,
                             type: 'lightning', hp: 1, maxHp: 1, scaleAnim: 1, inactive: false, standTimer: 0
@@ -315,32 +318,40 @@
                     }
                 }
 
-                if (placedAnyOnRow) {
+                if (rowList.length > 0) {
+                    rowIslands.set(gridY, rowList);
                     prevCenterCol = rowCenterCol;
                 }
             }
 
             ROCKET_PART_DEFS.forEach(part => {
                 const targetY = -(part.targetMeters * PIXELS_PER_METER);
-                const gridY = Math.round(targetY / TILE_SIZE) * TILE_SIZE;
-                const islandW = Math.random() < 0.5 ? 3 : 4;
-                const startCol = Math.floor(3 + Math.random() * (COLS - islandW - 6));
+                const gridY = Math.round(targetY / stepY) * stepY;
+                const existingRow = rowIslands.get(gridY);
 
-                for (let c = startCol; c < startCol + islandW; c++) {
-                    const existingIdx = this.blocks.findIndex(b => b.col === c && Math.abs(b.y - gridY) < TILE_SIZE * 0.8);
-                    if (existingIdx !== -1) this.blocks.splice(existingIdx, 1);
-
-                    this.blocks.push({
-                        col: c, x: c * TILE_SIZE, y: gridY, w: TILE_SIZE, h: TILE_SIZE,
-                        type: 'natural', hp: 1, maxHp: 1, scaleAnim: 1, inactive: false, standTimer: 0
-                    });
+                if (existingRow && existingRow.length > 0) {
+                    const anchor = existingRow[0];
+                    // Убираем возможную молнию на острове с деталью ракеты
+                    const anchorEndCol = anchor.startCol + anchor.widthTiles - 1;
+                    this.blocks = this.blocks.filter(b =>
+                        !(b.type === 'lightning' && Math.abs(b.y - (gridY - TILE_SIZE)) < 4 && b.col >= anchor.startCol && b.col <= anchorEndCol)
+                    );
+                    const partX = (anchor.startCol + anchor.widthTiles / 2) * TILE_SIZE;
+                    this.spawnItem(partX, gridY - 28, 'rocket_part', false, part);
+                } else {
+                    const islandW = 4;
+                    const startCol = Math.floor(3 + Math.random() * (COLS - islandW - 6));
+                    for (let c = startCol; c < startCol + islandW; c++) {
+                        this.blocks.push({
+                            col: c, x: c * TILE_SIZE, y: gridY, w: TILE_SIZE, h: TILE_SIZE,
+                            type: 'natural', hp: 1, maxHp: 1, scaleAnim: 1, inactive: false, standTimer: 0
+                        });
+                    }
+                    const partX = (startCol + islandW / 2) * TILE_SIZE;
+                    this.spawnItem(partX, gridY - 28, 'rocket_part', false, part);
                 }
-
-                const partX = (startCol + islandW / 2) * TILE_SIZE;
-                this.spawnItem(partX, gridY - 28, 'rocket_part', false, part);
             });
 
-            const goalGridY = Math.round(GOAL_Y / TILE_SIZE) * TILE_SIZE;
             for (let c = 6; c <= 13; c++) {
                 this.blocks.push({
                     col: c, x: c * TILE_SIZE, y: goalGridY, w: TILE_SIZE, h: TILE_SIZE,
@@ -363,10 +374,13 @@
 
         spawnSlidingCloudIsland(gridY) {
             const islandLen = Math.random() < 0.5 ? 3 : 4;
-            const fromLeft = Math.random() < 0.5;
-            const targetStartCol = fromLeft
-                ? Math.floor(1 + Math.random() * 5)
-                : Math.floor(COLS - islandLen - 1 - Math.random() * 5);
+            const playerCol = Math.floor((this.player.x + this.player.w / 2) / TILE_SIZE);
+            const fromLeft = playerCol < COLS / 2;
+            const targetStartCol = Phaser.Math.Clamp(
+                playerCol + Math.floor((Math.random() - 0.5) * 4) - Math.floor(islandLen / 2),
+                1,
+                COLS - islandLen - 1
+            );
             const startOffsetX = fromLeft ? -islandLen * TILE_SIZE - 16 : WORLD_WIDTH + 16;
 
             for (let i = 0; i < islandLen; i++) {
@@ -383,12 +397,11 @@
         }
 
         manageCloudLines() {
-            const stepY = TILE_SIZE * 1.95;
-            const minCheckY = Math.max(GOAL_Y + 90, this.player.y - 520);
+            const stepY = TILE_SIZE * 2;
+            const minCheckY = Math.max(GOAL_Y + stepY, this.player.y - 520);
             const maxCheckY = Math.min(-stepY, this.player.y + 320);
 
-            for (let y = -stepY; y > GOAL_Y + 90; y -= stepY) {
-                const gridY = Math.round(y / TILE_SIZE) * TILE_SIZE;
+            for (let gridY = -stepY; gridY >= GOAL_Y + stepY; gridY -= stepY) {
                 if (gridY < minCheckY || gridY > maxCheckY) continue;
 
                 let countOnLine = 0;
