@@ -16,7 +16,7 @@
         },
         scale: {
             mode: Phaser.Scale.RESIZE,
-            autoCenter: Phaser.Scale.CENTER_BOTH,
+            autoCenter: Phaser.Scale.NO_CENTER,
             width: window.innerWidth || 800,
             height: window.innerHeight || 600
         },
@@ -25,34 +25,60 @@
 
     window.game = new Phaser.Game(phaserConfig);
 
-    function setupMobileHoldBtn(id, keyName, onPressAction = null) {
-        const el = document.getElementById(id);
-        if (!el) return;
-        const startHandler = (e) => {
-            e.preventDefault();
-            window.initAudio();
-            el.classList.add('is-pressed');
-            if (keyName) window.inputState[keyName] = true;
-            if (onPressAction) onPressAction();
-        };
-        const endHandler = (e) => {
-            if (e) e.preventDefault();
-            el.classList.remove('is-pressed');
-            if (keyName) window.inputState[keyName] = false;
-        };
-        el.addEventListener('touchstart', startHandler, { passive: false });
-        el.addEventListener('touchend', endHandler, { passive: false });
-        el.addEventListener('touchcancel', endHandler, { passive: false });
-        el.addEventListener('mousedown', startHandler);
-        el.addEventListener('mouseup', endHandler);
-        el.addEventListener('mouseleave', endHandler);
+    // Синхронизация размеров при изменении viewport на мобильных (панель браузера / поворот)
+    const syncViewportSize = () => {
+        if (!window.game || !window.game.scale) return;
+        const container = document.getElementById('phaser-container');
+        const w = container ? container.clientWidth : window.innerWidth;
+        const h = container ? container.clientHeight : window.innerHeight;
+        if (w > 0 && h > 0) {
+            window.game.scale.resize(w, h);
+        }
+    };
+    window.addEventListener('resize', syncViewportSize);
+    window.addEventListener('orientationchange', () => setTimeout(syncViewportSize, 120));
+    if (window.visualViewport) {
+        window.visualViewport.addEventListener('resize', syncViewportSize);
     }
 
-    setupMobileHoldBtn('mLeft', 'left');
-    setupMobileHoldBtn('mRight', 'right');
-    setupMobileHoldBtn('mJump', 'up', () => window.activeScene && window.activeScene.tryJump());
-    setupMobileHoldBtn('mBuild', null, () => window.activeScene && window.activeScene.tryBuildDiagonalBlock());
-    setupMobileHoldBtn('mBurn', null, () => window.activeScene && window.activeScene.tryBurnDiagonalBlock());
+    // Мобильные кнопки только выставляют флаги ввода — вся логика выполняется в update() Phaser
+    function setupMobilePointerBtn(id, holdFlag, pressFlag = null) {
+        const el = document.getElementById(id);
+        if (!el) return;
+        let activePointerId = null;
+
+        const onDown = (e) => {
+            e.preventDefault();
+            window.initAudio();
+            if (activePointerId !== null) return;
+            activePointerId = e.pointerId;
+            if (typeof el.setPointerCapture === 'function') {
+                try { el.setPointerCapture(e.pointerId); } catch (_) {}
+            }
+            el.classList.add('is-pressed');
+            if (holdFlag) window.inputState[holdFlag] = true;
+            if (pressFlag) window.inputState[pressFlag] = true;
+        };
+
+        const onUp = (e) => {
+            if (activePointerId === null) return;
+            if (e && e.pointerId !== undefined && e.pointerId !== activePointerId) return;
+            activePointerId = null;
+            el.classList.remove('is-pressed');
+            if (holdFlag) window.inputState[holdFlag] = false;
+        };
+
+        el.addEventListener('pointerdown', onDown, { passive: false });
+        el.addEventListener('pointerup', onUp);
+        el.addEventListener('pointercancel', onUp);
+        el.addEventListener('lostpointercapture', onUp);
+    }
+
+    setupMobilePointerBtn('mLeft', 'left');
+    setupMobilePointerBtn('mRight', 'right');
+    setupMobilePointerBtn('mJump', 'jumpHeld', 'jumpPressed');
+    setupMobilePointerBtn('mBuild', null, 'buildPressed');
+    setupMobilePointerBtn('mBurn', null, 'burnPressed');
 
     const btnSound = document.getElementById('btnSound');
     const btnLeaderboard = document.getElementById('btnLeaderboard');

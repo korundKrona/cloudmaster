@@ -62,36 +62,36 @@ html, body {
 @media (pointer: coarse), (hover: none), (max-width: 1024px) {
     #mobileControls {
         display: flex !important;
-        bottom: max(28px, calc(env(safe-area-inset-bottom) + 18px)) !important;
-        padding-bottom: max(12px, env(safe-area-inset-bottom)) !important;
-        padding-left: max(14px, env(safe-area-inset-left));
-        padding-right: max(14px, env(safe-area-inset-right));
+        bottom: max(18px, calc(env(safe-area-inset-bottom) + 10px)) !important;
+        padding-bottom: max(8px, env(safe-area-inset-bottom)) !important;
+        padding-left: max(12px, env(safe-area-inset-left));
+        padding-right: max(12px, env(safe-area-inset-right));
         align-items: flex-end;
     }
     #desktopControlsHint {
         display: none !important;
     }
     #mobileControls > div:first-child {
-        gap: 14px;
+        gap: 10px;
     }
     #mLeft, #mRight {
-        width: 72px !important;
-        height: 72px !important;
-        border-radius: 20px !important;
-        font-size: 28px !important;
+        width: clamp(58px, 16vw, 72px) !important;
+        height: clamp(58px, 16vw, 72px) !important;
+        border-radius: 18px !important;
+        font-size: clamp(22px, 6vw, 28px) !important;
     }
     .triangle-pad {
-        width: 188px !important;
-        height: 156px !important;
+        width: clamp(154px, 43vw, 188px) !important;
+        height: clamp(134px, 37vw, 156px) !important;
     }
     #mBuild, #mBurn, #mJump {
-        width: 84px !important;
-        height: 70px !important;
-        border-radius: 18px !important;
-        font-size: 13px !important;
+        width: clamp(70px, 19vw, 84px) !important;
+        height: clamp(60px, 16vw, 70px) !important;
+        border-radius: 16px !important;
+        font-size: 12px !important;
     }
     #mJump {
-        height: 76px !important;
+        height: clamp(66px, 17.5vw, 76px) !important;
     }
 }
 .triangle-pad {

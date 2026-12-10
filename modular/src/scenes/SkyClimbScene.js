@@ -2,10 +2,18 @@
     const {
         TILE_SIZE, COLS, WORLD_WIDTH, GROUND_Y, GOAL_METERS,
         PIXELS_PER_METER, GOAL_Y, GRAVITY, JUMP_VELOCITY,
-        MOVE_SPEED, SAFE_FALL_VELOCITY, ROCKET_PART_DEFS
+        MOVE_SPEED, SAFE_FALL_VELOCITY, COYOTE_TIME,
+        JUMP_BUFFER_TIME, CORNER_CORRECTION_PX, ROCKET_PART_DEFS
     } = window.GameConfig;
 
-    window.inputState = { left: false, right: false, up: false };
+    window.inputState = {
+        left: false,
+        right: false,
+        jumpHeld: false,
+        jumpPressed: false,
+        buildPressed: false,
+        burnPressed: false
+    };
     window.activeScene = null;
 
     window.SkyClimbScene = class SkyClimbScene extends Phaser.Scene {
@@ -15,6 +23,9 @@
 
         create() {
             window.activeScene = this;
+
+            // Поддержка мультитача на мобильных (ходьба + прыжок/действие одновременно)
+            this.input.addPointer(2);
 
             this.skyGfx = this.add.graphics().setScrollFactor(0).setDepth(0);
             this.worldGfx = this.add.graphics().setDepth(10);
@@ -26,39 +37,46 @@
             this.lastSkyProgress = -1;
             this.lastSkyWidth = 0;
             this.lastSkyHeight = 0;
+            this.lastSkyZoom = 0;
             this.hudCache = {
                 hp: -1, meters: -1, parts: -1,
                 parachute: null, shield: null,
                 fluff: -1, wood: -1, normal: -1
             };
 
-            this.setupEventBus();
             this.eventDirector = new window.EventDirector(this, window.EVENT_REGISTRY);
 
-            this.cursors = this.input.keyboard.createCursorKeys();
-            this.keyA = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.A);
-            this.keyD = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.D);
-            this.keyW = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.W);
-
-            this.input.keyboard.on('keydown-UP', () => this.tryJump());
-            this.input.keyboard.on('keydown-W', () => this.tryJump());
-            this.input.keyboard.on('keydown-E', (e) => {
-                e.preventDefault();
-                this.tryBuildDiagonalBlock();
+            // Единый набор клавиш Phaser — опрашивается в одном игровом цикле update()
+            this.keys = this.input.keyboard.addKeys({
+                left: Phaser.Input.Keyboard.KeyCodes.LEFT,
+                right: Phaser.Input.Keyboard.KeyCodes.RIGHT,
+                up: Phaser.Input.Keyboard.KeyCodes.UP,
+                a: Phaser.Input.Keyboard.KeyCodes.A,
+                d: Phaser.Input.Keyboard.KeyCodes.D,
+                w: Phaser.Input.Keyboard.KeyCodes.W,
+                e: Phaser.Input.Keyboard.KeyCodes.E,
+                space: Phaser.Input.Keyboard.KeyCodes.SPACE
             });
-            this.input.keyboard.on('keydown-SPACE', (e) => {
-                e.preventDefault();
-                this.tryBurnDiagonalBlock();
-            });
+            this.input.keyboard.addCapture([
+                Phaser.Input.Keyboard.KeyCodes.UP,
+                Phaser.Input.Keyboard.KeyCodes.DOWN,
+                Phaser.Input.Keyboard.KeyCodes.LEFT,
+                Phaser.Input.Keyboard.KeyCodes.RIGHT,
+                Phaser.Input.Keyboard.KeyCodes.SPACE
+            ]);
 
             this.gameState = 'menu';
             this.worldTime = 0;
             this.screenShake = 0;
             this.dangerBannerTimer = 0;
+            this.camCenter = { x: WORLD_WIDTH / 2, y: GROUND_Y - 120 };
 
-            this.scale.on('resize', () => this.handleResize());
+            // Встроенные события Phaser для жизненного цикла и ресайза
+            this.scale.on(Phaser.Scale.Events.RESIZE, this.handleResize, this);
+            this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.onShutdown, this);
+            this.tgViewportHandler = () => this.handleResize();
             if (window.tg && typeof window.tg.onEvent === 'function') {
-                window.tg.onEvent('viewportChanged', () => this.handleResize());
+                window.tg.onEvent('viewportChanged', this.tgViewportHandler);
             }
 
             this.initWorld();
@@ -66,12 +84,19 @@
             this.renderScene();
         }
 
-        setupEventBus() {
-            this.events.on('sfx:play', (type) => window.playSound(type));
-            this.events.on('haptic:trigger', (type) => window.triggerHaptic(type));
-            this.events.on('hud:sync', () => this.updateHUD());
-            this.events.on('fx:particles', ({ x, y, color, count }) => this.createParticles(x, y, color, count));
-            this.events.on('fx:text', ({ x, y, text, color }) => this.addFloatingText(x, y, text, color));
+        onShutdown() {
+            this.scale.off(Phaser.Scale.Events.RESIZE, this.handleResize, this);
+            if (window.tg && typeof window.tg.offEvent === 'function') {
+                window.tg.offEvent('viewportChanged', this.tgViewportHandler);
+            }
+        }
+
+        playSfx(type) {
+            window.playSound(type);
+        }
+
+        triggerHaptic(type) {
+            window.triggerHaptic(type);
         }
 
         getWorldText(x, y, text, styleObj) {
@@ -104,11 +129,50 @@
 
         handleResize() {
             const w = Math.max(1, this.scale.width || window.innerWidth || 600);
-            const minDesiredWorldWidth = 600;
-            const zoom = w < minDesiredWorldWidth ? Math.max(0.1, w / minDesiredWorldWidth) : 1;
-            this.cameras.main.setZoom(zoom);
+            const h = Math.max(1, this.scale.height || window.innerHeight || 600);
+            const minDesiredWorldWidth = 540;
+            const zoom = w < minDesiredWorldWidth ? Math.max(0.25, w / minDesiredWorldWidth) : 1;
+
+            const cam = this.cameras.main;
+            cam.setSize(w, h);
+            cam.setZoom(zoom);
+
             this.lastSkyProgress = -1;
-            if (this.gameState !== 'playing') this.drawSkyBackground();
+            this.snapCameraToPlayer();
+            if (this.gameState !== 'playing') {
+                this.renderScene();
+            }
+        }
+
+        computeTargetCameraCenter() {
+            const cam = this.cameras.main;
+            const zoom = cam.zoom || 1;
+            const logicalW = (cam.width || this.scale.width || 600) / zoom;
+            const logicalH = (cam.height || this.scale.height || 600) / zoom;
+
+            const playerCenterX = this.player.x + this.player.w / 2;
+            let targetX;
+            if (logicalW >= WORLD_WIDTH) {
+                targetX = WORLD_WIDTH / 2;
+            } else {
+                targetX = Phaser.Math.Clamp(playerCenterX, logicalW / 2, WORLD_WIDTH - logicalW / 2);
+            }
+
+            // На мобильных HUD сверху и кнопки снизу, поэтому держим космонавта чуть выше нижней трети
+            const isMobile = (cam.width || window.innerWidth) < 768;
+            const playerScreenRatio = isMobile ? 0.56 : 0.62;
+            const targetY = this.player.y - logicalH * (playerScreenRatio - 0.5);
+
+            return { x: targetX, y: targetY };
+        }
+
+        snapCameraToPlayer() {
+            if (!this.player) return;
+            const cam = this.cameras.main;
+            const target = this.computeTargetCameraCenter();
+            this.camCenter.x = target.x;
+            this.camCenter.y = target.y;
+            cam.centerOn(target.x, target.y);
         }
 
         initWorld() {
@@ -125,6 +189,10 @@
             this.lastSkyProgress = -1;
             this.hudCache.hp = -1;
 
+            window.inputState.jumpPressed = false;
+            window.inputState.buildPressed = false;
+            window.inputState.burnPressed = false;
+
             this.eventDirector.resetAll();
             this.driftItemTimer = 1.8;
             this.gearSpawnTimer = 7.0;
@@ -138,6 +206,8 @@
                 vy: 0,
                 maxFallVy: 0,
                 onGround: true,
+                coyoteTimer: COYOTE_TIME,
+                jumpBufferTimer: 0,
                 facing: 1,
                 hp: 3,
                 maxHp: 3,
@@ -256,12 +326,7 @@
                 });
             }
 
-            const cam = this.cameras.main;
-            const isMobile = window.innerWidth < 768;
-            const verticalOffsetRatio = isMobile ? 0.52 : 0.62;
-            cam.scrollX = Math.max(0, Math.min(WORLD_WIDTH - cam.worldView.width, this.player.x + this.player.w / 2 - cam.worldView.width / 2));
-            cam.scrollY = this.player.y - cam.worldView.height * verticalOffsetRatio;
-
+            this.snapCameraToPlayer();
             this.updateHUD();
         }
 
@@ -328,10 +393,10 @@
                 craftedAny = true;
             }
             if (craftedAny) {
-                this.events.emit('sfx:play', 'craft');
-                this.events.emit('haptic:trigger', 'medium');
-                this.events.emit('fx:text', { x: this.player.x + this.player.w / 2, y: this.player.y - 24, text: '+⬜ Облако готово!', color: '#38bdf8' });
-                this.events.emit('fx:particles', { x: this.player.x + this.player.w / 2, y: this.player.y + this.player.h / 2, color: 0x38bdf8, count: 14 });
+                this.playSfx('craft');
+                this.triggerHaptic('medium');
+                this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 24, '+⬜ Облако готово!', '#38bdf8');
+                this.createParticles(this.player.x + this.player.w / 2, this.player.y + this.player.h / 2, 0x38bdf8, 14);
             }
         }
 
@@ -356,8 +421,8 @@
         tryBuildDiagonalBlock() {
             if (this.gameState !== 'playing') return;
             if (this.inventory.normal <= 0) {
-                this.events.emit('fx:text', { x: this.player.x + this.player.w / 2, y: this.player.y - 16, text: 'Нет облаков! Нужны ☁️+🪵', color: '#f87171' });
-                this.events.emit('haptic:trigger', 'error');
+                this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 16, 'Нет облаков! Нужны ☁️+🪵', '#f87171');
+                this.triggerHaptic('error');
                 return;
             }
 
@@ -370,7 +435,7 @@
 
             const occupied = this.blocks.some(b => !b.inactive && Math.abs(b.x - targetX) < TILE_SIZE * 0.8 && Math.abs(b.y - targetY) < TILE_SIZE * 0.8);
             if (occupied) {
-                this.events.emit('fx:text', { x: targetX + TILE_SIZE / 2, y: targetY - 6, text: 'Клетка занята', color: '#cbd5e1' });
+                this.addFloatingText(targetX + TILE_SIZE / 2, targetY - 6, 'Клетка занята', '#cbd5e1');
                 return;
             }
 
@@ -386,10 +451,9 @@
                 type: 'normal', hp: 1, maxHp: 1, scaleAnim: 0.2, inactive: false, standTimer: 0
             });
 
-            this.events.emit('sfx:play', 'place');
-            this.events.emit('haptic:trigger', 'light');
-            this.events.emit('fx:particles', { x: targetX + TILE_SIZE / 2, y: targetY + TILE_SIZE / 2, color: 0xe0f2fe, count: 10 });
-            this.events.emit('hud:sync');
+            this.playSfx('place');
+            this.triggerHaptic('light');
+            this.createParticles(targetX + TILE_SIZE / 2, targetY + TILE_SIZE / 2, 0xe0f2fe, 10);
         }
 
         tryBurnDiagonalBlock() {
@@ -400,7 +464,7 @@
 
             const idx = this.blocks.findIndex(b => !b.inactive && b.type !== 'goal' && b.type !== 'lightning' && Math.abs(b.x - targetX) < TILE_SIZE * 0.7 && Math.abs(b.y - targetY) < TILE_SIZE * 0.7);
             if (idx === -1) {
-                this.events.emit('fx:text', { x: targetX + TILE_SIZE / 2, y: targetY + 12, text: 'Снизу нет блока', color: '#94a3b8' });
+                this.addFloatingText(targetX + TILE_SIZE / 2, targetY + 12, 'Снизу нет блока', '#94a3b8');
                 return;
             }
 
@@ -410,25 +474,33 @@
             this.resources.fluff += 1;
             this.resources.wood += 1;
 
-            this.events.emit('sfx:play', 'burn');
-            this.events.emit('haptic:trigger', 'medium');
-            this.events.emit('fx:particles', { x: b.x + TILE_SIZE / 2, y: b.y + TILE_SIZE / 2, color: 0xfb923c, count: 14 });
-            this.events.emit('fx:particles', { x: b.x + TILE_SIZE / 2, y: b.y + TILE_SIZE / 2, color: 0xfde047, count: 8 });
-            this.events.emit('fx:text', { x: b.x + TILE_SIZE / 2, y: b.y, text: '+1☁️ +1🪵', color: '#fbbf24' });
+            this.playSfx('burn');
+            this.triggerHaptic('medium');
+            this.createParticles(b.x + TILE_SIZE / 2, b.y + TILE_SIZE / 2, 0xfb923c, 14);
+            this.createParticles(b.x + TILE_SIZE / 2, b.y + TILE_SIZE / 2, 0xfde047, 8);
+            this.addFloatingText(b.x + TILE_SIZE / 2, b.y, '+1☁️ +1🪵', '#fbbf24');
 
             this.checkAutoCraft();
-            this.events.emit('hud:sync');
+        }
+
+        executeJump() {
+            const windJumpMult = (this.wind && this.wind.active && !this.player.hasShield) ? 0.92 : 1.0;
+            this.player.vy = JUMP_VELOCITY * windJumpMult;
+            this.player.onGround = false;
+            this.player.coyoteTimer = 0;
+            this.player.jumpBufferTimer = 0;
+            this.player.parachuteDeployed = false;
+            this.playSfx('jump');
+            this.triggerHaptic('light');
+            this.createParticles(this.player.x + this.player.w / 2, this.player.y + this.player.h, 0xffffff, 6);
         }
 
         tryJump() {
             if (this.gameState !== 'playing') return;
-            if (this.player.onGround) {
-                this.player.vy = JUMP_VELOCITY;
-                this.player.onGround = false;
-                this.player.parachuteDeployed = false;
-                this.events.emit('sfx:play', 'jump');
-                this.events.emit('haptic:trigger', 'light');
-                this.events.emit('fx:particles', { x: this.player.x + this.player.w / 2, y: this.player.y + this.player.h, color: 0xffffff, count: 6 });
+            if (this.player.onGround || this.player.coyoteTimer > 0) {
+                this.executeJump();
+            } else {
+                this.player.jumpBufferTimer = JUMP_BUFFER_TIME;
             }
         }
 
@@ -516,7 +588,7 @@
         spawnFallingStar(targetX = null, speedMult = 1) {
             const cam = this.cameras.main;
             const x = targetX !== null ? targetX : (24 + Math.random() * (WORLD_WIDTH - 48));
-            const startY = cam.scrollY - 70;
+            const startY = cam.worldView.y - 70;
             const currentMeters = Math.max(0, (GROUND_Y - (this.player.y + this.player.h)) / PIXELS_PER_METER);
             const heightFactor = 1 + (currentMeters / GOAL_METERS) * 0.65;
 
@@ -533,7 +605,7 @@
             const widthPx = TILE_SIZE * 2;
             const startCol = Math.floor(1 + Math.random() * (COLS - 3));
             this.meteors.push({
-                x: startCol * TILE_SIZE, y: cam.scrollY - 90,
+                x: startCol * TILE_SIZE, y: cam.worldView.y - 90,
                 w: widthPx, h: widthPx, vy: 420, warningTimer: 1.15, trail: []
             });
         }
@@ -555,11 +627,11 @@
             const cx = plane.x + plane.w / 2;
             const cy = plane.y + plane.h / 2;
             this.screenShake = 11;
-            this.events.emit('sfx:play', 'hit');
-            this.events.emit('haptic:trigger', 'heavy');
-            this.events.emit('fx:particles', { x: cx, y: cy, color: 0xf97316, count: 24 });
-            this.events.emit('fx:particles', { x: cx, y: cy, color: 0xfde047, count: 16 });
-            this.events.emit('fx:text', { x: cx, y: cy - 16, text: '💥 Взрыв! Выпали ресурсы!', color: '#fb923c' });
+            this.playSfx('hit');
+            this.triggerHaptic('heavy');
+            this.createParticles(cx, cy, 0xf97316, 24);
+            this.createParticles(cx, cy, 0xfde047, 16);
+            this.addFloatingText(cx, cy - 16, '💥 Взрыв! Выпали ресурсы!', '#fb923c');
 
             ['fluff', 'wood', 'fluff'].forEach((dropType, idx) => {
                 this.items.push({
@@ -577,28 +649,27 @@
             if (this.player.hasShield) {
                 this.player.hasShield = false;
                 this.player.invulnTimer = 1.2;
-                this.events.emit('sfx:play', 'shield');
-                this.events.emit('haptic:trigger', 'medium');
-                this.events.emit('fx:particles', { x: this.player.x + this.player.w / 2, y: this.player.y + this.player.h / 2, color: 0x38bdf8, count: 22 });
-                this.events.emit('fx:text', { x: this.player.x + this.player.w / 2, y: this.player.y - 16, text: '🛡️ Щит спас от удара!', color: '#38bdf8' });
-                this.events.emit('hud:sync');
+                this.playSfx('shield');
+                this.triggerHaptic('medium');
+                this.createParticles(this.player.x + this.player.w / 2, this.player.y + this.player.h / 2, 0x38bdf8, 22);
+                this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 16, '🛡️ Щит спас от удара!', '#38bdf8');
                 return;
             }
 
             this.player.hp--;
             this.player.invulnTimer = 1.5;
             this.screenShake = 10;
-            this.events.emit('sfx:play', 'hit');
-            this.events.emit('haptic:trigger', 'error');
-            this.events.emit('fx:particles', { x: this.player.x + this.player.w / 2, y: this.player.y + this.player.h / 2, color: 0xef4444, count: 18 });
-            this.events.emit('fx:text', { x: this.player.x + this.player.w / 2, y: this.player.y - 14, text: `💔 ${reasonText}`, color: '#f87171' });
+            this.playSfx('hit');
+            this.triggerHaptic('error');
+            this.createParticles(this.player.x + this.player.w / 2, this.player.y + this.player.h / 2, 0xef4444, 18);
+            this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 14, `💔 ${reasonText}`, '#f87171');
 
             if (sourceX !== null) {
                 this.player.vy = -260;
                 this.player.vx = (this.player.x + this.player.w / 2 < sourceX) ? -210 : 210;
             }
 
-            this.events.emit('hud:sync');
+            this.updateHUD();
             if (this.player.hp <= 0) this.endGame(false, 'Скафандр получил критические повреждения!');
         }
 
@@ -612,14 +683,14 @@
             document.getElementById('btnShareTg').classList.remove('hidden');
 
             if (isWin) {
-                this.events.emit('sfx:play', 'win');
-                this.events.emit('haptic:trigger', 'success');
+                this.playSfx('win');
+                this.triggerHaptic('success');
                 document.getElementById('modalIcon').textContent = '🚀🌌🏆';
                 document.getElementById('modalTitle').textContent = 'Ракета собрана! Вы в космосе!';
                 document.getElementById('modalDesc').innerHTML = `Космонавт достиг звёздного неба (<b>${currentMeters} м</b>) и собрал все <b>6 частей ракеты</b>!`;
                 document.getElementById('btnStart').textContent = 'Новый полёт 🚀';
             } else {
-                this.events.emit('haptic:trigger', 'error');
+                this.triggerHaptic('error');
                 document.getElementById('modalIcon').textContent = '👨‍🚀💫';
                 document.getElementById('modalTitle').textContent = 'Миссия прервана';
                 document.getElementById('modalDesc').innerHTML = `${customMessage}<br>Высота: <b>${currentMeters} м</b> • Деталей ракеты: <b>${this.collectedRocketParts.length}/6</b>.`;
@@ -632,11 +703,10 @@
             if (this.player.parachuteDeployed) {
                 this.player.hasParachute = false;
                 this.player.parachuteDeployed = false;
-                this.events.emit('sfx:play', 'collect');
-                this.events.emit('haptic:trigger', 'medium');
-                this.events.emit('fx:text', { x: this.player.x + this.player.w / 2, y: this.player.y - 16, text: '🪂 Парашют спас от падения!', color: '#34d399' });
-                this.events.emit('fx:particles', { x: this.player.x + this.player.w / 2, y: this.player.y + this.player.h, color: 0x34d399, count: 14 });
-                this.events.emit('hud:sync');
+                this.playSfx('collect');
+                this.triggerHaptic('medium');
+                this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 16, '🪂 Парашют спас от падения!', '#34d399');
+                this.createParticles(this.player.x + this.player.w / 2, this.player.y + this.player.h, 0x34d399, 14);
                 return;
             }
             if (this.player.maxFallVy > SAFE_FALL_VELOCITY) {
@@ -647,11 +717,49 @@
         collectItem(it) {
             const def = window.ITEM_REGISTRY[it.type];
             if (def && typeof def.onCollect === 'function') def.onCollect(this, it);
-            this.events.emit('hud:sync');
         }
 
         rectIntersect(a, b) {
             return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+        }
+
+        processActionsInLoop(dt) {
+            const jumpJustDown =
+                window.inputState.jumpPressed ||
+                Phaser.Input.Keyboard.JustDown(this.keys.up) ||
+                Phaser.Input.Keyboard.JustDown(this.keys.w);
+            const buildJustDown =
+                window.inputState.buildPressed ||
+                Phaser.Input.Keyboard.JustDown(this.keys.e);
+            const burnJustDown =
+                window.inputState.burnPressed ||
+                Phaser.Input.Keyboard.JustDown(this.keys.space);
+
+            window.inputState.jumpPressed = false;
+            window.inputState.buildPressed = false;
+            window.inputState.burnPressed = false;
+
+            if (jumpJustDown) {
+                this.player.jumpBufferTimer = JUMP_BUFFER_TIME;
+            } else if (this.player.jumpBufferTimer > 0) {
+                this.player.jumpBufferTimer = Math.max(0, this.player.jumpBufferTimer - dt);
+            }
+
+            if (this.player.onGround) {
+                this.player.coyoteTimer = COYOTE_TIME;
+            } else if (this.player.coyoteTimer > 0) {
+                this.player.coyoteTimer = Math.max(0, this.player.coyoteTimer - dt);
+            }
+
+            if (buildJustDown) {
+                this.tryBuildDiagonalBlock();
+            }
+            if (burnJustDown) {
+                this.tryBurnDiagonalBlock();
+            }
+            if (this.player.jumpBufferTimer > 0 && (this.player.onGround || this.player.coyoteTimer > 0)) {
+                this.executeJump();
+            }
         }
 
         update(time, delta) {
@@ -667,6 +775,9 @@
                 this.dangerBannerTimer -= dt;
                 if (this.dangerBannerTimer <= 0) document.getElementById('dangerBanner').classList.add('hidden');
             }
+
+            // Единый опрос действий и таймеров прыжка внутри игрового цикла
+            this.processActionsInLoop(dt);
 
             const rawMeters = Math.max(0, (GROUND_Y - (this.player.y + this.player.h)) / PIXELS_PER_METER);
             const virtualMeters = Math.min(GOAL_METERS, rawMeters + this.altitudeLoopBonus);
@@ -691,21 +802,32 @@
                 }
             }
 
-            const leftDown = window.inputState.left || this.cursors.left.isDown || this.keyA.isDown;
-            const rightDown = window.inputState.right || this.cursors.right.isDown || this.keyD.isDown;
+            const leftDown = window.inputState.left || this.keys.left.isDown || this.keys.a.isDown;
+            const rightDown = window.inputState.right || this.keys.right.isDown || this.keys.d.isDown;
+            const jumpHeld = window.inputState.jumpHeld || this.keys.up.isDown || this.keys.w.isDown;
             const windPush = window.EVENT_REGISTRY.highAltitudeWind.getHorizontalForce(this);
 
+            let targetMoveVx = 0;
             if (leftDown && !rightDown) {
-                this.player.vx = -MOVE_SPEED + windPush;
+                targetMoveVx = -MOVE_SPEED;
                 this.player.facing = -1;
                 if (this.player.onGround) this.player.walkFrame += dt * 14;
             } else if (rightDown && !leftDown) {
-                this.player.vx = MOVE_SPEED + windPush;
+                targetMoveVx = MOVE_SPEED;
                 this.player.facing = 1;
                 if (this.player.onGround) this.player.walkFrame += dt * 14;
+            } else if (this.player.onGround) {
+                this.player.walkFrame = 0;
+            }
+
+            const accel = this.player.onGround ? 2800 : 1900;
+            const desiredVx = targetMoveVx + windPush;
+            const diffVx = desiredVx - this.player.vx;
+            const maxStepVx = accel * dt;
+            if (Math.abs(diffVx) <= maxStepVx) {
+                this.player.vx = desiredVx;
             } else {
-                this.player.vx = windPush;
-                if (this.player.onGround) this.player.walkFrame = 0;
+                this.player.vx += Math.sign(diffVx) * maxStepVx;
             }
 
             if (!this.player.onGround && this.player.vy > SAFE_FALL_VELOCITY * 0.72 && this.player.hasParachute) {
@@ -716,7 +838,14 @@
                 this.player.vy += GRAVITY * 0.25 * dt;
                 if (this.player.vy > 210) this.player.vy = 210;
             } else {
-                this.player.vy += GRAVITY * dt;
+                let gravMult = 1.0;
+                // Плавное замедление в верхней точке дуги и управляемая высота прыжка при отпускании кнопки
+                if (this.player.vy < -160 && !jumpHeld) {
+                    gravMult = 1.95;
+                } else if (!this.player.onGround && Math.abs(this.player.vy) < 95) {
+                    gravMult = 0.78;
+                }
+                this.player.vy += GRAVITY * gravMult * dt;
                 if (this.player.vy > 1150) this.player.vy = 1150;
             }
 
@@ -753,7 +882,8 @@
                 this.player.onGround = true;
             }
 
-            for (let b of this.blocks) {
+            for (let i = 0; i < this.blocks.length; i++) {
+                const b = this.blocks[i];
                 if (b.inactive) continue;
                 if (this.rectIntersect(this.player, b)) {
                     if (b.type === 'lightning') {
@@ -782,41 +912,64 @@
                                 this.player.vy = 0;
                                 this.player.maxFallVy = 0;
                                 this.player.onGround = true;
+                                this.player.coyoteTimer = COYOTE_TIME;
+                                this.player.jumpBufferTimer = 0;
                                 this.player.parachuteDeployed = false;
                                 this.sameHeightAnchorY = this.player.y;
                                 this.sameHeightTimer = 0;
                                 this.verticalAnchorX = this.player.x + this.player.w / 2;
                                 this.verticalMoveTimer = 0;
 
-                                this.events.emit('sfx:play', 'shield');
-                                this.events.emit('haptic:trigger', 'warning');
-                                this.events.emit('fx:particles', { x: this.player.x + this.player.w / 2, y: this.player.y + this.player.h / 2, color: 0x38bdf8, count: 22 });
-                                this.events.emit('fx:text', { x: this.player.x + this.player.w / 2, y: this.player.y - 20, text: `🔄 Возврат на старт! Осталось ракет: ${missing}/6`, color: '#fde047' });
+                                this.playSfx('shield');
+                                this.triggerHaptic('warning');
+                                this.createParticles(this.player.x + this.player.w / 2, this.player.y + this.player.h / 2, 0x38bdf8, 22);
+                                this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 20, `🔄 Возврат на старт! Осталось ракет: ${missing}/6`, '#fde047');
                                 this.showDangerBanner(`🚀 Не хватает ${missing} ч. ракеты! Возврат на старт (уровень высоты сохранён)`);
-                                this.events.emit('hud:sync');
+                                this.snapCameraToPlayer();
+                                this.updateHUD();
                                 return;
                             }
                         }
                     } else if (this.player.vy < 0) {
+                        // Коррекция угла при прыжке мимо края блока, чтобы прыжки не срывались
+                        const overlapLeft = (this.player.x + this.player.w) - b.x;
+                        const overlapRight = (b.x + b.w) - this.player.x;
+                        if (overlapLeft > 0 && overlapLeft <= CORNER_CORRECTION_PX) {
+                            const nudgedX = b.x - this.player.w;
+                            if (nudgedX >= 0 && !this.blocks.some(ob => ob !== b && !ob.inactive && this.rectIntersect({ x: nudgedX, y: this.player.y, w: this.player.w, h: this.player.h }, ob))) {
+                                this.player.x = nudgedX;
+                                continue;
+                            }
+                        } else if (overlapRight > 0 && overlapRight <= CORNER_CORRECTION_PX) {
+                            const nudgedX = b.x + b.w;
+                            if (nudgedX + this.player.w <= WORLD_WIDTH && !this.blocks.some(ob => ob !== b && !ob.inactive && this.rectIntersect({ x: nudgedX, y: this.player.y, w: this.player.w, h: this.player.h }, ob))) {
+                                this.player.x = nudgedX;
+                                continue;
+                            }
+                        }
+
                         this.player.y = b.y + b.h;
                         this.player.vy = 0;
 
                         if (b.type !== 'goal' && b.type !== 'lightning') {
-                            const hitIdx = this.blocks.indexOf(b);
-                            if (hitIdx !== -1) this.blocks.splice(hitIdx, 1);
+                            this.blocks.splice(i, 1);
                             this.resources.fluff += 1;
                             this.resources.wood += 1;
-                            this.events.emit('sfx:play', 'burn');
-                            this.events.emit('haptic:trigger', 'medium');
-                            this.events.emit('fx:particles', { x: b.x + TILE_SIZE / 2, y: b.y + TILE_SIZE / 2, color: 0xffffff, count: 14 });
-                            this.events.emit('fx:particles', { x: b.x + TILE_SIZE / 2, y: b.y + TILE_SIZE / 2, color: 0x38bdf8, count: 8 });
-                            this.events.emit('fx:text', { x: b.x + TILE_SIZE / 2, y: b.y, text: '💥 +1☁️ +1🪵', color: '#7dd3fc' });
+                            this.playSfx('burn');
+                            this.triggerHaptic('medium');
+                            this.createParticles(b.x + TILE_SIZE / 2, b.y + TILE_SIZE / 2, 0xffffff, 14);
+                            this.createParticles(b.x + TILE_SIZE / 2, b.y + TILE_SIZE / 2, 0x38bdf8, 8);
+                            this.addFloatingText(b.x + TILE_SIZE / 2, b.y, '💥 +1☁️ +1🪵', '#7dd3fc');
                             this.checkAutoCraft();
-                            this.events.emit('hud:sync');
                             break;
                         }
                     }
                 }
+            }
+
+            // Если приземлились и уже нажат буфер прыжка — прыгаем сразу в этом же кадре
+            if (this.player.onGround && this.player.jumpBufferTimer > 0) {
+                this.executeJump();
             }
 
             for (let i = this.blocks.length - 1; i >= 0; i--) {
@@ -831,8 +984,8 @@
                     b.standTimer = (b.standTimer || 0) + dt;
                     if (b.standTimer >= 2.0) {
                         this.createParticles(b.x + TILE_SIZE / 2, b.y + TILE_SIZE / 2, 0xcbd5e1, 14);
-                        this.events.emit('sfx:play', 'burn');
-                        this.events.emit('haptic:trigger', 'light');
+                        this.playSfx('burn');
+                        this.triggerHaptic('light');
                         this.blocks.splice(i, 1);
                     }
                 } else {
@@ -907,7 +1060,7 @@
                 const s = this.fallingStars[i];
                 if (s.warningTimer > 0) {
                     s.warningTimer -= dt;
-                    s.y = cam.scrollY - 30;
+                    s.y = cam.worldView.y - 30;
                     continue;
                 }
                 s.x += s.vx * dt;
@@ -932,7 +1085,7 @@
                         this.createParticles(s.x, s.y, 0xfde047, 14);
                         if (b.type !== 'goal') {
                             this.blocks.splice(j, 1);
-                            this.events.emit('sfx:play', 'burn');
+                            this.playSfx('burn');
                         }
                         break;
                     }
@@ -948,7 +1101,7 @@
                 const m = this.meteors[i];
                 if (m.warningTimer > 0) {
                     m.warningTimer -= dt;
-                    m.y = cam.scrollY - 40;
+                    m.y = cam.worldView.y - 40;
                     continue;
                 }
                 m.y += m.vy * dt;
@@ -972,7 +1125,7 @@
 
                 if (m.y >= GROUND_Y) {
                     this.screenShake = 14;
-                    this.events.emit('sfx:play', 'burn');
+                    this.playSfx('burn');
                     this.createParticles(m.x + m.w / 2, GROUND_Y, 0xf97316, 28);
                     this.meteors.splice(i, 1);
                 }
@@ -1020,15 +1173,12 @@
                 if (ft.life <= 0) this.floatingTexts.splice(i, 1);
             }
 
-            const logicalW = cam.worldView.width;
-            const logicalH = cam.worldView.height;
-            const isMobile = window.innerWidth < 768;
-            const verticalOffsetRatio = isMobile ? 0.52 : 0.62;
-
-            const targetCamX = Math.max(0, Math.min(WORLD_WIDTH - logicalW, this.player.x + this.player.w / 2 - logicalW / 2));
-            const targetCamY = this.player.y - logicalH * verticalOffsetRatio;
-            cam.scrollX += (targetCamX - cam.scrollX) * Math.min(1, dt * 8);
-            cam.scrollY += (targetCamY - cam.scrollY) * Math.min(1, dt * 8);
+            // Плавное следование камеры через centerOn (корректно при любом zoom на мобильных)
+            const target = this.computeTargetCameraCenter();
+            const followLerp = Math.min(1, dt * 8);
+            this.camCenter.x += (target.x - this.camCenter.x) * followLerp;
+            this.camCenter.y += (target.y - this.camCenter.y) * followLerp;
+            cam.centerOn(this.camCenter.x, this.camCenter.y);
 
             if (this.screenShake > 0) {
                 cam.setFollowOffset((Math.random() - 0.5) * this.screenShake, (Math.random() - 0.5) * this.screenShake);
@@ -1049,18 +1199,30 @@
         drawSkyBackground() {
             if (!this.player) return;
             const cam = this.cameras.main;
-            const w = Math.max(1, cam.worldView.width || this.scale.width || 600);
-            const h = Math.max(1, cam.worldView.height || this.scale.height || 400);
+            const zoom = cam.zoom || 1;
+            const viewW = Math.max(1, cam.width || this.scale.width || 600);
+            const viewH = Math.max(1, cam.height || this.scale.height || 400);
+            const worldView = cam.worldView;
 
             const rawMeters = Math.max(0, (GROUND_Y - (this.player.y + this.player.h)) / PIXELS_PER_METER);
             const currentMeters = Math.min(GOAL_METERS, rawMeters + this.altitudeLoopBonus);
             const progress = Math.min(1, currentMeters / GOAL_METERS);
 
+            // Компенсируем cam.zoom вокруг центра экрана, чтобы небо всегда закрывало 100% экрана без смещения
+            this.skyGfx.setPosition(viewW * 0.5, viewH * 0.5);
+            this.skyGfx.setScale(1 / zoom);
+
             const quantizedProgress = Math.round(progress * 200) / 200;
-            if (this.lastSkyProgress !== quantizedProgress || Math.abs(this.lastSkyWidth - w) > 2 || Math.abs(this.lastSkyHeight - h) > 2) {
+            if (
+                this.lastSkyProgress !== quantizedProgress ||
+                Math.abs(this.lastSkyWidth - viewW) > 2 ||
+                Math.abs(this.lastSkyHeight - viewH) > 2 ||
+                Math.abs(this.lastSkyZoom - zoom) > 0.001
+            ) {
                 this.lastSkyProgress = quantizedProgress;
-                this.lastSkyWidth = w;
-                this.lastSkyHeight = h;
+                this.lastSkyWidth = viewW;
+                this.lastSkyHeight = viewH;
+                this.lastSkyZoom = zoom;
 
                 let topColor, bottomColor;
                 if (progress < 0.35) {
@@ -1079,7 +1241,7 @@
 
                 this.skyGfx.clear();
                 this.skyGfx.fillGradientStyle(topColor, topColor, bottomColor, bottomColor, 1);
-                this.skyGfx.fillRect(0, 0, w, h);
+                this.skyGfx.fillRect(-viewW * 0.5 - 20, -viewH * 0.5 - 20, viewW + 40, viewH + 40);
             }
 
             const starAlphaBase = Math.max(0, (progress - 0.2) / 0.6);
@@ -1087,8 +1249,8 @@
                 this.worldGfx.fillStyle(0xffffff, starAlphaBase * 0.8);
                 for (let i = 0; i < this.bgStars.length; i++) {
                     const st = this.bgStars[i];
-                    const wy = st.y + cam.scrollY * 0.35;
-                    if (wy < cam.scrollY - 20 || wy > cam.scrollY + h + 20) continue;
+                    const wy = st.y + worldView.y * 0.35;
+                    if (wy < worldView.y - 20 || wy > worldView.bottom + 20) continue;
                     this.worldGfx.fillRect(st.x, wy, st.size, st.size);
                 }
             }
@@ -1100,8 +1262,8 @@
                     const cl = this.bgClouds[i];
                     cl.x += cl.speed * 0.016;
                     if (cl.x > WORLD_WIDTH + 100) cl.x = -120;
-                    const wy = cl.y + cam.scrollY * 0.2;
-                    if (wy < cam.scrollY - 60 || wy > cam.scrollY + h + 60) continue;
+                    const wy = cl.y + worldView.y * 0.2;
+                    if (wy < worldView.y - 60 || wy > worldView.bottom + 60) continue;
                     this.worldGfx.fillRoundedRect(cl.x, wy, cl.w, cl.h, 16);
                 }
             }
@@ -1117,8 +1279,9 @@
             this.drawSkyBackground();
 
             const cam = this.cameras.main;
-            const viewTop = cam.scrollY - 80;
-            const viewBottom = cam.scrollY + cam.worldView.height + 80;
+            const zoom = cam.zoom || 1;
+            const viewTop = cam.worldView.y - 80;
+            const viewBottom = cam.worldView.bottom + 80;
 
             g.lineStyle(2, 0xfde047, 0.35);
             for (let lx = 0; lx < WORLD_WIDTH; lx += 16) {
@@ -1134,7 +1297,7 @@
                 g.fillStyle(0x22c55e, 1);
                 g.fillRect(0, GROUND_Y, WORLD_WIDTH, 6);
                 g.fillStyle(0x3f2e21, 1);
-                g.fillRect(0, GROUND_Y + 18, WORLD_WIDTH, 400);
+                g.fillRect(0, GROUND_Y + 18, WORLD_WIDTH, 600);
             }
 
             for (let i = 0; i < this.blocks.length; i++) {
@@ -1289,10 +1452,12 @@
                 }
             }
 
+            const topSafeOffset = ((cam.width || 600) < 768 ? 112 : 76) / zoom;
+
             for (let i = 0; i < this.fallingStars.length; i++) {
                 const s = this.fallingStars[i];
                 if (s.warningTimer > 0) {
-                    const warnY = cam.scrollY + 72;
+                    const warnY = cam.worldView.y + topSafeOffset;
                     fg.fillStyle(0xef4444, 0.9);
                     fg.fillCircle(s.x, warnY, 13);
                     this.getWorldText(s.x, warnY + 1, '!', { fontFamily: 'sans-serif', fontSize: '15px', fontStyle: 'bold', color: '#ffffff' });
@@ -1321,9 +1486,9 @@
             for (let i = 0; i < this.meteors.length; i++) {
                 const m = this.meteors[i];
                 if (m.warningTimer > 0) {
-                    const warnY = cam.scrollY + 76;
+                    const warnY = cam.worldView.y + topSafeOffset + 4;
                     fg.fillStyle(0xef4444, 0.16);
-                    fg.fillRect(m.x, cam.scrollY, m.w, cam.worldView.height);
+                    fg.fillRect(m.x, cam.worldView.y, m.w, cam.worldView.height);
                     fg.lineStyle(2, 0xf97316, 0.75);
                     fg.strokeRect(m.x + 2, warnY, m.w - 4, 28);
                     this.getWorldText(m.x + m.w / 2, warnY + 14, '⚠️ МЕТЕОРИТ ⚠️', {
