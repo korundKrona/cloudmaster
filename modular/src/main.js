@@ -77,8 +77,7 @@
     setupMobilePointerBtn('mLeft', 'left');
     setupMobilePointerBtn('mRight', 'right');
     setupMobilePointerBtn('mJump', 'jumpHeld', 'jumpPressed');
-    setupMobilePointerBtn('mBuild', null, 'buildPressed');
-    setupMobilePointerBtn('mBurn', null, 'burnPressed');
+    setupMobilePointerBtn('mAction', null, 'actionPressed');
 
     const btnSound = document.getElementById('btnSound');
     const btnLeaderboard = document.getElementById('btnLeaderboard');

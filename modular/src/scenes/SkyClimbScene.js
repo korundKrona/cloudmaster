@@ -11,8 +11,7 @@
         right: false,
         jumpHeld: false,
         jumpPressed: false,
-        buildPressed: false,
-        burnPressed: false
+        actionPressed: false
     };
     window.activeScene = null;
 
@@ -41,7 +40,8 @@
             this.hudCache = {
                 hp: -1, meters: -1, parts: -1,
                 parachute: null, shield: null,
-                fluff: -1, wood: -1, normal: -1
+                fluff: -1, wood: -1, normal: -1,
+                carrying: null
             };
 
             this.eventDirector = new window.EventDirector(this, window.EVENT_REGISTRY);
@@ -188,10 +188,10 @@
             this.altitudeLoopBonus = 0;
             this.lastSkyProgress = -1;
             this.hudCache.hp = -1;
+            this.hudCache.carrying = null;
 
             window.inputState.jumpPressed = false;
-            window.inputState.buildPressed = false;
-            window.inputState.burnPressed = false;
+            window.inputState.actionPressed = false;
 
             this.eventDirector.resetAll();
             this.driftItemTimer = 1.8;
@@ -215,7 +215,8 @@
                 walkFrame: 0,
                 hasParachute: false,
                 hasShield: false,
-                parachuteDeployed: false
+                parachuteDeployed: false,
+                carryingCloud: null
             };
 
             this.resources = { fluff: 0, wood: 0 };
@@ -410,25 +411,73 @@
             return { col: baseCol + this.player.facing, y: feetGridY - TILE_SIZE };
         }
 
-        getBurnTargetCell() {
+        getPickupTargetBlock() {
             const pCenterX = this.player.x + this.player.w / 2;
             const pBottomY = this.player.y + this.player.h;
             const baseCol = Math.floor(pCenterX / TILE_SIZE);
-            const feetGridY = Math.round(pBottomY / TILE_SIZE) * TILE_SIZE;
-            return { col: baseCol + this.player.facing, y: feetGridY };
+            const targetCol = baseCol + this.player.facing;
+            if (targetCol < 0 || targetCol >= COLS) return null;
+
+            const feetGridY = this.player.onGround
+                ? Math.round(pBottomY / TILE_SIZE) * TILE_SIZE
+                : Math.floor((pBottomY + TILE_SIZE * 0.35) / TILE_SIZE) * TILE_SIZE;
+
+            const isPickable = (b) => !b.inactive && (b.type === 'normal' || b.type === 'natural');
+            const frontX = targetCol * TILE_SIZE;
+            const bodyY = feetGridY - TILE_SIZE;
+
+            // 1. Сначала проверяем блок перед собой на уровне тела
+            let block = this.blocks.find(b =>
+                isPickable(b) &&
+                Math.abs(b.x - frontX) < TILE_SIZE * 0.65 &&
+                Math.abs(b.y - bodyY) < TILE_SIZE * 0.65
+            );
+            if (block) return block;
+
+            // 2. Если перед лицом пусто — проверяем блок снизу-впереди (под углом)
+            block = this.blocks.find(b =>
+                isPickable(b) &&
+                Math.abs(b.x - frontX) < TILE_SIZE * 0.65 &&
+                Math.abs(b.y - feetGridY) < TILE_SIZE * 0.65
+            );
+            return block || null;
         }
 
-        tryBuildDiagonalBlock() {
+        tryAction() {
             if (this.gameState !== 'playing') return;
-            if (this.inventory.normal <= 0) {
-                this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 16, 'Нет облаков! Нужны ☁️+🪵', '#f87171');
-                this.triggerHaptic('error');
+            if (this.player.carryingCloud) {
+                this.tryPlaceCarriedCloud();
+            } else {
+                this.tryPickupCloud();
+            }
+        }
+
+        tryPickupCloud() {
+            const block = this.getPickupTargetBlock();
+            if (!block) {
+                this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 16, 'Рядом нет облака', '#94a3b8');
                 return;
             }
 
+            const idx = this.blocks.indexOf(block);
+            if (idx !== -1) this.blocks.splice(idx, 1);
+
+            this.player.carryingCloud = { type: block.type };
+            this.playSfx('collect');
+            this.triggerHaptic('light');
+            this.createParticles(block.x + TILE_SIZE / 2, block.y + TILE_SIZE / 2, 0xe0f2fe, 10);
+            this.addFloatingText(block.x + TILE_SIZE / 2, block.y, '☁️ Взял облако!', '#7dd3fc');
+        }
+
+        tryPlaceCarriedCloud() {
+            if (!this.player.carryingCloud) return;
+
             const target = this.getBuildTargetCell();
-            if (target.col < 0 || target.col >= COLS) return;
-            if (target.y >= GROUND_Y || target.y < GOAL_Y - TILE_SIZE) return;
+            if (target.col < 0 || target.col >= COLS || target.y >= GROUND_Y || target.y < GOAL_Y - TILE_SIZE) {
+                this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 18, 'Здесь нельзя поставить', '#f87171');
+                this.triggerHaptic('error');
+                return;
+            }
 
             const targetX = target.col * TILE_SIZE;
             const targetY = target.y;
@@ -436,6 +485,7 @@
             const occupied = this.blocks.some(b => !b.inactive && Math.abs(b.x - targetX) < TILE_SIZE * 0.8 && Math.abs(b.y - targetY) < TILE_SIZE * 0.8);
             if (occupied) {
                 this.addFloatingText(targetX + TILE_SIZE / 2, targetY - 6, 'Клетка занята', '#cbd5e1');
+                this.triggerHaptic('error');
                 return;
             }
 
@@ -445,42 +495,16 @@
                 else this.player.x = Math.min(WORLD_WIDTH - this.player.w, targetX + TILE_SIZE + 2);
             }
 
-            this.inventory.normal--;
+            const cloudType = this.player.carryingCloud.type || 'normal';
+            this.player.carryingCloud = null;
             this.blocks.push({
                 col: target.col, x: targetX, y: targetY, w: TILE_SIZE, h: TILE_SIZE,
-                type: 'normal', hp: 1, maxHp: 1, scaleAnim: 0.2, inactive: false, standTimer: 0
+                type: cloudType, hp: 1, maxHp: 1, scaleAnim: 0.2, inactive: false, standTimer: 0
             });
 
             this.playSfx('place');
             this.triggerHaptic('light');
             this.createParticles(targetX + TILE_SIZE / 2, targetY + TILE_SIZE / 2, 0xe0f2fe, 10);
-        }
-
-        tryBurnDiagonalBlock() {
-            if (this.gameState !== 'playing') return;
-            const target = this.getBurnTargetCell();
-            const targetX = target.col * TILE_SIZE;
-            const targetY = target.y;
-
-            const idx = this.blocks.findIndex(b => !b.inactive && b.type !== 'goal' && b.type !== 'lightning' && Math.abs(b.x - targetX) < TILE_SIZE * 0.7 && Math.abs(b.y - targetY) < TILE_SIZE * 0.7);
-            if (idx === -1) {
-                this.addFloatingText(targetX + TILE_SIZE / 2, targetY + 12, 'Снизу нет блока', '#94a3b8');
-                return;
-            }
-
-            const b = this.blocks[idx];
-            this.blocks.splice(idx, 1);
-
-            this.resources.fluff += 1;
-            this.resources.wood += 1;
-
-            this.playSfx('burn');
-            this.triggerHaptic('medium');
-            this.createParticles(b.x + TILE_SIZE / 2, b.y + TILE_SIZE / 2, 0xfb923c, 14);
-            this.createParticles(b.x + TILE_SIZE / 2, b.y + TILE_SIZE / 2, 0xfde047, 8);
-            this.addFloatingText(b.x + TILE_SIZE / 2, b.y, '+1☁️ +1🪵', '#fbbf24');
-
-            this.checkAutoCraft();
         }
 
         executeJump() {
@@ -556,6 +580,19 @@
             if (c.normal !== this.inventory.normal) {
                 c.normal = this.inventory.normal;
                 document.getElementById('invNormal').textContent = this.inventory.normal;
+            }
+
+            const isCarrying = Boolean(this.player.carryingCloud);
+            if (c.carrying !== isCarrying) {
+                c.carrying = isCarrying;
+                const btn = document.getElementById('mAction');
+                const icon = document.getElementById('mActionIcon');
+                const label = document.getElementById('mActionLabel');
+                if (btn && icon && label) {
+                    btn.classList.toggle('is-carrying', isCarrying);
+                    icon.textContent = isCarrying ? '⬜' : '✋';
+                    label.textContent = isCarrying ? 'Поставить' : 'Взять';
+                }
             }
         }
 
@@ -728,16 +765,13 @@
                 window.inputState.jumpPressed ||
                 Phaser.Input.Keyboard.JustDown(this.keys.up) ||
                 Phaser.Input.Keyboard.JustDown(this.keys.w);
-            const buildJustDown =
-                window.inputState.buildPressed ||
-                Phaser.Input.Keyboard.JustDown(this.keys.e);
-            const burnJustDown =
-                window.inputState.burnPressed ||
+            const actionJustDown =
+                window.inputState.actionPressed ||
+                Phaser.Input.Keyboard.JustDown(this.keys.e) ||
                 Phaser.Input.Keyboard.JustDown(this.keys.space);
 
             window.inputState.jumpPressed = false;
-            window.inputState.buildPressed = false;
-            window.inputState.burnPressed = false;
+            window.inputState.actionPressed = false;
 
             if (jumpJustDown) {
                 this.player.jumpBufferTimer = JUMP_BUFFER_TIME;
@@ -751,11 +785,8 @@
                 this.player.coyoteTimer = Math.max(0, this.player.coyoteTimer - dt);
             }
 
-            if (buildJustDown) {
-                this.tryBuildDiagonalBlock();
-            }
-            if (burnJustDown) {
-                this.tryBurnDiagonalBlock();
+            if (actionJustDown) {
+                this.tryAction();
             }
             if (this.player.jumpBufferTimer > 0 && (this.player.onGround || this.player.coyoteTimer > 0)) {
                 this.executeJump();
@@ -915,6 +946,7 @@
                                 this.player.coyoteTimer = COYOTE_TIME;
                                 this.player.jumpBufferTimer = 0;
                                 this.player.parachuteDeployed = false;
+                                this.player.carryingCloud = null;
                                 this.sameHeightAnchorY = this.player.y;
                                 this.sameHeightTimer = 0;
                                 this.verticalAnchorX = this.player.x + this.player.w / 2;
@@ -1360,24 +1392,22 @@
             }
 
             if (this.gameState === 'playing') {
-                const buildCell = this.getBuildTargetCell();
-                if (buildCell.col >= 0 && buildCell.col < COLS && buildCell.y < GROUND_Y) {
-                    const bx = buildCell.col * TILE_SIZE;
-                    const by = buildCell.y;
-                    const occupied = this.blocks.some(b => !b.inactive && Math.abs(b.x - bx) < TILE_SIZE * 0.8 && Math.abs(b.y - by) < TILE_SIZE * 0.8);
-                    if (!occupied) {
-                        g.lineStyle(2, this.inventory.normal > 0 ? 0x38bdf8 : 0xf87171, this.inventory.normal > 0 ? 0.75 : 0.45);
+                if (this.player.carryingCloud) {
+                    const buildCell = this.getBuildTargetCell();
+                    const inBounds = buildCell.col >= 0 && buildCell.col < COLS && buildCell.y < GROUND_Y && buildCell.y >= GOAL_Y - TILE_SIZE;
+                    if (inBounds) {
+                        const bx = buildCell.col * TILE_SIZE;
+                        const by = buildCell.y;
+                        const occupied = this.blocks.some(b => !b.inactive && Math.abs(b.x - bx) < TILE_SIZE * 0.8 && Math.abs(b.y - by) < TILE_SIZE * 0.8);
+                        g.lineStyle(2.5, occupied ? 0xf87171 : 0x38bdf8, occupied ? 0.55 : 0.85);
                         g.strokeRoundedRect(bx + 3, by + 3, TILE_SIZE - 6, TILE_SIZE - 6, 8);
                     }
-                }
-
-                const burnCell = this.getBurnTargetCell();
-                const burnX = burnCell.col * TILE_SIZE;
-                const burnY = burnCell.y;
-                const targetBlock = this.blocks.find(b => !b.inactive && b.type !== 'goal' && b.type !== 'lightning' && Math.abs(b.x - burnX) < TILE_SIZE * 0.7 && Math.abs(b.y - burnY) < TILE_SIZE * 0.7);
-                if (targetBlock) {
-                    g.lineStyle(2.5, 0xfb923c, 0.9);
-                    g.strokeRoundedRect(targetBlock.x + 2, targetBlock.y + 2, TILE_SIZE - 4, TILE_SIZE - 4, 8);
+                } else {
+                    const pickupBlock = this.getPickupTargetBlock();
+                    if (pickupBlock) {
+                        g.lineStyle(2.5, 0xfbbf24, 0.9);
+                        g.strokeRoundedRect(pickupBlock.x + 2, pickupBlock.y + 2, TILE_SIZE - 4, TILE_SIZE - 4, 9);
+                    }
                 }
             }
 
@@ -1627,9 +1657,37 @@
             const visorX = f === 1 ? cx - 2 : cx - 10;
             g.fillRoundedRect(visorX, cy - 18, 12, 10, 5);
 
+            // Если в руках облако — держим его над головой (как в Chip & Dale)
+            if (p.carryingCloud) {
+                const holdBob = p.onGround ? Math.abs(Math.sin(p.walkFrame)) * -2 : 0;
+                const cloudSize = 32;
+                const cloudX = cx - cloudSize / 2;
+                const cloudY = p.y - cloudSize - 5 + holdBob;
+                const isNatural = p.carryingCloud.type === 'natural';
+
+                // Поднятые руки скафандра, держащие облако снизу
+                g.fillStyle(0xf8fafc, 1);
+                g.lineStyle(1.6, 0x475569, 1);
+                g.fillRoundedRect(cx - 12, p.y - 9 + holdBob, 5, 11, 2.5);
+                g.strokeRoundedRect(cx - 12, p.y - 9 + holdBob, 5, 11, 2.5);
+                g.fillRoundedRect(cx + 7, p.y - 9 + holdBob, 5, 11, 2.5);
+                g.strokeRoundedRect(cx + 7, p.y - 9 + holdBob, 5, 11, 2.5);
+
+                // Облако над головой
+                g.fillStyle(isNatural ? 0xf1f5f9 : 0xffffff, 0.98);
+                g.fillRoundedRect(cloudX, cloudY, cloudSize, cloudSize, 8);
+                g.fillStyle(isNatural ? 0xcbd5e1 : 0xbae6fd, 1);
+                g.fillRoundedRect(cloudX + 1, cloudY + cloudSize - 7, cloudSize - 2, 6, { tl: 0, tr: 0, bl: 7, br: 7 });
+                g.lineStyle(2, isNatural ? 0x94a3b8 : 0x38bdf8, 1);
+                g.strokeRoundedRect(cloudX, cloudY, cloudSize, cloudSize, 8);
+            }
+
             if (this.wind && (this.wind.warning || this.wind.active)) {
                 const bob = Math.sin(this.worldTime * 14) * 2;
-                const badgeY = (p.parachuteDeployed ? -76 : -40) + bob;
+                let baseBadgeOffset = -40;
+                if (p.parachuteDeployed) baseBadgeOffset = -76;
+                else if (p.carryingCloud) baseBadgeOffset = -74;
+                const badgeY = baseBadgeOffset + bob;
                 const isWarn = this.wind.warning;
 
                 fg.fillStyle(isWarn ? 0x78350f : 0x0f172a, 0.9);

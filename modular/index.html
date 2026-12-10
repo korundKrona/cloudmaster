@@ -73,9 +73,7 @@
         <span>•</span>
         <span><b class="text-white">W / ▲</b> — прыжок</span>
         <span>•</span>
-        <span><b class="text-sky-300">E</b> — создать блок</span>
-        <span>•</span>
-        <span><b class="text-amber-300">Пробел</b> — сжечь блок снизу</span>
+        <span><b class="text-sky-300">E / Пробел</b> — взять / поставить облако</span>
     </div>
 
     <div id="mobileControls" class="fixed bottom-0 left-0 right-0 z-10 flex lg:hidden justify-between items-end pointer-events-none safe-bottom">
@@ -83,16 +81,12 @@
             <button id="mLeft" class="hud-glass w-16 h-16 rounded-2xl text-white text-2xl font-black flex items-center justify-center shadow-lg border border-white/25 btn-3d" aria-label="Влево">◀</button>
             <button id="mRight" class="hud-glass w-16 h-16 rounded-2xl text-white text-2xl font-black flex items-center justify-center shadow-lg border border-white/25 btn-3d" aria-label="Вправо">▶</button>
         </div>
-        <div class="triangle-pad pointer-events-auto">
-            <button id="mBurn" class="triangle-btn-top bg-amber-600/90 w-[68px] h-[56px] rounded-2xl text-white text-xs font-extrabold flex flex-col items-center justify-center gap-0.5 shadow-lg border border-amber-300/60 btn-3d" aria-label="Сжечь блок снизу">
-                <span class="text-base leading-none">🔥</span>
-                <span>Сжечь</span>
+        <div class="action-pad flex items-end gap-3 pointer-events-auto">
+            <button id="mAction" class="bg-sky-600/90 w-[78px] h-[64px] rounded-2xl text-white text-xs font-extrabold flex flex-col items-center justify-center gap-0.5 shadow-lg border border-sky-300/60 btn-3d" aria-label="Взять или поставить облако">
+                <span id="mActionIcon" class="text-base leading-none">✋</span>
+                <span id="mActionLabel">Взять</span>
             </button>
-            <button id="mBuild" class="triangle-btn-left bg-sky-600/90 w-[68px] h-[56px] rounded-2xl text-white text-xs font-extrabold flex flex-col items-center justify-center gap-0.5 shadow-lg border border-sky-300/60 btn-3d" aria-label="Создать блок">
-                <span class="text-base leading-none">⬜</span>
-                <span>Блок</span>
-            </button>
-            <button id="mJump" class="triangle-btn-right bg-emerald-600/90 w-[68px] h-[60px] rounded-2xl text-white font-black flex flex-col items-center justify-center shadow-lg border border-emerald-300/60 btn-3d" aria-label="Прыжок">
+            <button id="mJump" class="bg-emerald-600/90 w-[78px] h-[72px] rounded-2xl text-white font-black flex flex-col items-center justify-center shadow-lg border border-emerald-300/60 btn-3d" aria-label="Прыжок">
                 <span class="text-xl leading-none">▲</span>
                 <span class="text-[10px] font-bold uppercase tracking-wider mt-0.5">Прыг</span>
             </button>
@@ -110,7 +104,7 @@
             </p>
             <div id="modalRules" class="bg-slate-800/70 rounded-2xl p-3 sm:p-3.5 text-left text-[11px] sm:text-xs text-slate-200 space-y-1.5 mb-4 border border-slate-700/60">
                 <div>🚀 <b>Цель:</b> Соберите 6 частей ракеты и доберитесь до 700 м.</div>
-                <div>⬜ <b>Управление:</b> Прыжок — W/▲, создать блок — E, сжечь блок снизу — Пробел.</div>
+                <div>☁️ <b>Управление:</b> Прыжок — W/▲, взять/поставить облако перед собой (и в воздухе) — E или Пробел.</div>
                 <div>🌬️ <b>Ветер и тучи:</b> Щит 🛡️ защищает от ветра и ударов.</div>
             </div>
             <div id="scoreboardSection" class="hidden bg-slate-800/80 rounded-2xl p-3.5 mb-4 border border-amber-500/30 text-left">
