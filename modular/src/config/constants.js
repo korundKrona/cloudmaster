@@ -12,6 +12,10 @@ window.GameConfig = {
     SAFE_FALL_VELOCITY: 760,
     COYOTE_TIME: 0.12,
     JUMP_BUFFER_TIME: 0.15,
+    SHIELD_DURATION: 10,
+    CLOUD_BOOTS_DURATION: 5,
+    THROW_SPEED: 520,
+    MAX_SHIELDS_PER_50M: 2,
     SCOREBOARD_KEY: 'sky_climb_astronaut_scoreboard_phaser_v1',
     ROCKET_PART_DEFS: [
         { id: 'body1', name: 'Корпус ракеты (Нижний)', icon: '🚀', color: '#f8fafc', accent: '#ef4444', targetMeters: 90 },

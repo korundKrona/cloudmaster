@@ -3,15 +3,37 @@
         TILE_SIZE, COLS, WORLD_WIDTH, GROUND_Y, GOAL_METERS,
         PIXELS_PER_METER, GOAL_Y, GRAVITY, JUMP_VELOCITY,
         MOVE_SPEED, SAFE_FALL_VELOCITY, COYOTE_TIME,
-        JUMP_BUFFER_TIME, ROCKET_PART_DEFS
+        JUMP_BUFFER_TIME, THROW_SPEED, MAX_SHIELDS_PER_50M,
+        ROCKET_PART_DEFS
     } = window.GameConfig;
+
+    const CLOUD_SHAPES = [
+        // Горизонтальные (2–4)
+        [[0, 0], [1, 0]],
+        [[0, 0], [1, 0], [2, 0]],
+        [[0, 0], [1, 0], [2, 0], [3, 0]],
+        // Вертикальные палки разной длины (2–4 в ряд)
+        [[0, 0], [0, -1]],
+        [[0, 0], [0, -1], [0, -2]],
+        [[0, 0], [0, -1], [0, -2], [0, -3]],
+        // Фигуры тетриса (O, L, J, T, S, Z)
+        [[0, 0], [1, 0], [0, -1], [1, -1]],
+        [[0, 0], [1, 0], [2, 0], [0, -1]],
+        [[0, 0], [1, 0], [2, 0], [2, -1]],
+        [[0, 0], [1, 0], [0, -1], [0, -2]],
+        [[0, 0], [1, 0], [1, -1], [1, -2]],
+        [[0, 0], [1, 0], [2, 0], [1, -1]],
+        [[0, 0], [1, 0], [1, -1], [2, -1]],
+        [[1, 0], [2, 0], [0, -1], [1, -1]]
+    ];
 
     window.inputState = {
         left: false,
         right: false,
         jumpHeld: false,
         jumpPressed: false,
-        actionPressed: false
+        actionPressed: false,
+        throwPressed: false
     };
     window.activeScene = null;
 
@@ -39,9 +61,9 @@
             this.lastSkyZoom = 0;
             this.hudCache = {
                 hp: -1, meters: -1, parts: -1,
-                parachute: null, shield: null,
+                parachute: null, shieldSecs: -1, bootsSecs: -1,
                 fluff: -1, wood: -1, normal: -1,
-                carrying: null
+                carrying: null, throwDisabled: null
             };
 
             this.eventDirector = new window.EventDirector(this, window.EVENT_REGISTRY);
@@ -55,7 +77,9 @@
                 d: Phaser.Input.Keyboard.KeyCodes.D,
                 w: Phaser.Input.Keyboard.KeyCodes.W,
                 e: Phaser.Input.Keyboard.KeyCodes.E,
-                space: Phaser.Input.Keyboard.KeyCodes.SPACE
+                space: Phaser.Input.Keyboard.KeyCodes.SPACE,
+                q: Phaser.Input.Keyboard.KeyCodes.Q,
+                f: Phaser.Input.Keyboard.KeyCodes.F
             });
             this.input.keyboard.addCapture([
                 Phaser.Input.Keyboard.KeyCodes.UP,
@@ -181,17 +205,24 @@
             this.fallingStars = [];
             this.meteors = [];
             this.airplanes = [];
+            this.bugs = [];
+            this.thrownBlocks = [];
             this.particles = [];
             this.floatingTexts = [];
             this.collectedRocketParts = [];
             this.levelRefillCooldowns = {};
+            this.shieldSpawnsByBucket = {};
             this.altitudeLoopBonus = 0;
             this.lastSkyProgress = -1;
             this.hudCache.hp = -1;
             this.hudCache.carrying = null;
+            this.hudCache.shieldSecs = -1;
+            this.hudCache.bootsSecs = -1;
+            this.hudCache.throwDisabled = null;
 
             window.inputState.jumpPressed = false;
             window.inputState.actionPressed = false;
+            window.inputState.throwPressed = false;
 
             this.eventDirector.resetAll();
             this.driftItemTimer = 1.8;
@@ -215,6 +246,10 @@
                 walkFrame: 0,
                 hasParachute: false,
                 hasShield: false,
+                shieldTimer: 0,
+                cloudBootsTimer: 0,
+                jumpedSinceGround: false,
+                bootsCloudSpawnedThisFall: false,
                 parachuteDeployed: false,
                 carryingCloud: null
             };
@@ -254,49 +289,90 @@
 
             const stepY = TILE_SIZE * 2;
             const goalGridY = Math.round(GOAL_Y / TILE_SIZE) * TILE_SIZE;
+            const occupiedCells = new Set();
             let levelIdx = 0;
 
             for (let gridY = -stepY; gridY >= goalGridY + stepY; gridY -= stepY) {
                 levelIdx++;
                 const islandsCount = levelIdx < 32 ? 2 : 1;
-                let usedCols = new Set();
 
                 for (let isl = 0; isl < islandsCount; isl++) {
-                    const widthTiles = Math.random() < 0.55 ? 3 : 4;
-                    const startCol = Math.floor(1 + Math.random() * (COLS - widthTiles - 2));
+                    // Выбираем горизонтальные, вертикальные (2-4) или тетрис-фигуры
+                    const shape = (levelIdx <= 2 || Math.random() < 0.42)
+                        ? CLOUD_SHAPES[Math.floor(Math.random() * 3)]
+                        : CLOUD_SHAPES[Math.floor(Math.random() * CLOUD_SHAPES.length)];
 
-                    let overlap = false;
-                    for (let c = startCol - 1; c <= startCol + widthTiles; c++) {
-                        if (usedCols.has(c)) overlap = true;
+                    let maxDc = 0;
+                    for (const [dc] of shape) {
+                        if (dc > maxDc) maxDc = dc;
                     }
-                    if (overlap) continue;
+                    const startCol = Math.floor(1 + Math.random() * Math.max(1, COLS - maxDc - 2));
 
-                    const isFragileIsland = levelIdx > 3 && Math.random() < 0.34;
-                    for (let c = startCol; c < startCol + widthTiles; c++) {
-                        usedCols.add(c);
+                    // Проверяем, чтобы фигура не перекрывалась с уже поставленными и не залезала на финиш
+                    let canPlace = true;
+                    for (const [dc, dr] of shape) {
+                        const c = startCol + dc;
+                        const cy = gridY + dr * TILE_SIZE;
+                        if (c < 1 || c >= COLS - 1 || cy <= goalGridY) {
+                            canPlace = false;
+                            break;
+                        }
+                        if (occupiedCells.has(`${c}:${cy}`) || occupiedCells.has(`${c - 1}:${cy}`) || occupiedCells.has(`${c + 1}:${cy}`)) {
+                            canPlace = false;
+                            break;
+                        }
+                    }
+                    if (!canPlace) continue;
+
+                    const isFragileIsland = levelIdx > 3 && Math.random() < 0.30;
+                    const topYByCol = new Map();
+
+                    for (const [dc, dr] of shape) {
+                        const c = startCol + dc;
+                        const cy = gridY + dr * TILE_SIZE;
+                        occupiedCells.add(`${c}:${cy}`);
                         this.blocks.push({
-                            col: c, x: c * TILE_SIZE, y: gridY, w: TILE_SIZE, h: TILE_SIZE,
+                            col: c, x: c * TILE_SIZE, y: cy, w: TILE_SIZE, h: TILE_SIZE,
                             type: isFragileIsland ? 'fragile' : 'natural',
                             hp: 1, maxHp: 1, scaleAnim: 1, inactive: false, standTimer: 0
                         });
+                        const prevTop = topYByCol.get(c);
+                        if (prevTop === undefined || cy < prevTop) topYByCol.set(c, cy);
                     }
 
-                    if (!isFragileIsland && levelIdx >= 3 && Math.random() < 0.26) {
-                        const boltCol = startCol + Math.floor(Math.random() * widthTiles);
-                        this.blocks.push({
-                            col: boltCol, x: boltCol * TILE_SIZE, y: gridY - TILE_SIZE, w: TILE_SIZE, h: TILE_SIZE,
-                            type: 'lightning', hp: 1, maxHp: 1, scaleAnim: 1, inactive: false, standTimer: 0
-                        });
+                    const shapeCols = [...topYByCol.keys()];
+                    let boltCol = null;
+                    if (!isFragileIsland && levelIdx >= 3 && Math.random() < 0.24) {
+                        const candidateCol = shapeCols[Math.floor(Math.random() * shapeCols.length)];
+                        const boltY = topYByCol.get(candidateCol) - TILE_SIZE;
+                        if (boltY > goalGridY && !occupiedCells.has(`${candidateCol}:${boltY}`)) {
+                            boltCol = candidateCol;
+                            occupiedCells.add(`${boltCol}:${boltY}`);
+                            this.blocks.push({
+                                col: boltCol, x: boltCol * TILE_SIZE, y: boltY, w: TILE_SIZE, h: TILE_SIZE,
+                                type: 'lightning', hp: 1, maxHp: 1, scaleAnim: 1, inactive: false, standTimer: 0
+                            });
+                        }
                     }
 
-                    const centerX = (startCol + widthTiles / 2) * TILE_SIZE;
-                    if (Math.random() < 0.55) {
-                        const rType = Math.random() < 0.5 ? 'fluff' : 'wood';
-                        this.spawnItem(centerX, gridY - 22, rType, false, null, 2);
-                    }
-                    if (Math.random() < 0.14) {
-                        const gearType = Math.random() < 0.5 ? 'parachute' : 'shield';
-                        this.spawnItem(centerX + 20, gridY - 22, gearType, false);
+                    const safeCols = shapeCols.filter(c => c !== boltCol);
+                    if (safeCols.length > 0) {
+                        const itemCol = safeCols[Math.floor(Math.random() * safeCols.length)];
+                        const itemTopY = topYByCol.get(itemCol);
+                        const itemX = (itemCol + 0.5) * TILE_SIZE;
+
+                        if (Math.random() < 0.52) {
+                            const rType = Math.random() < 0.5 ? 'fluff' : 'wood';
+                            this.spawnItem(itemX, itemTopY - 22, rType, false, null, 2);
+                        }
+                        if (Math.random() < 0.14) {
+                            const gearType = this.pickRandomGearType(itemTopY - 22);
+                            this.spawnItem(itemX + 12, itemTopY - 22, gearType, false);
+                        }
+                        // Враг-жук на облаках: ходит влево-вправо и может упасть с края
+                        if (levelIdx >= 2 && shapeCols.length >= 2 && Math.random() < 0.16) {
+                            this.spawnBug((itemCol + 0.5) * TILE_SIZE - 14, itemTopY - 22);
+                        }
                     }
                 }
             }
@@ -330,6 +406,69 @@
 
             this.snapCameraToPlayer();
             this.updateHUD();
+        }
+
+        get50mBucket(y) {
+            const meters = Math.max(0, (GROUND_Y - y) / PIXELS_PER_METER);
+            return Math.floor(meters / 50);
+        }
+
+        pickRandomGearType(y) {
+            const bucket = this.get50mBucket(y);
+            const shieldsInBucket = this.shieldSpawnsByBucket[bucket] || 0;
+            const allowShield = shieldsInBucket < MAX_SHIELDS_PER_50M;
+
+            const gearEntries = Object.values(window.ITEM_REGISTRY).filter(d =>
+                d.isGear && (d.id !== 'shield' || allowShield)
+            );
+            const totalW = gearEntries.reduce((acc, g) => acc + (g.spawnWeight || 40), 0);
+            let roll = Math.random() * totalW;
+            let chosenGear = gearEntries[0]?.id || 'parachute';
+            for (const g of gearEntries) {
+                roll -= (g.spawnWeight || 40);
+                if (roll <= 0) {
+                    chosenGear = g.id;
+                    break;
+                }
+            }
+            if (chosenGear === 'shield') {
+                this.shieldSpawnsByBucket[bucket] = shieldsInBucket + 1;
+            }
+            return chosenGear;
+        }
+
+        spawnBug(x, y) {
+            const speed = 55 + Math.random() * 25;
+            this.bugs.push({
+                x, y, w: 28, h: 22,
+                vx: (Math.random() < 0.5 ? -1 : 1) * speed,
+                vy: 0,
+                speed,
+                dirTimer: 1.0 + Math.random() * 1.8
+            });
+        }
+
+        spawnCloudUnderBoots() {
+            const pCenterX = this.player.x + this.player.w / 2;
+            const col = Phaser.Math.Clamp(Math.floor(pCenterX / TILE_SIZE), 0, COLS - 1);
+            const feetY = this.player.y + this.player.h;
+            const gridY = Math.ceil((feetY - 6) / TILE_SIZE) * TILE_SIZE;
+            if (gridY >= GROUND_Y || gridY <= GOAL_Y) return;
+
+            const targetX = col * TILE_SIZE;
+            const occupied = this.blocks.some(b =>
+                !b.inactive &&
+                Math.abs(b.x - targetX) < TILE_SIZE * 0.7 &&
+                Math.abs(b.y - gridY) < TILE_SIZE * 0.7
+            );
+            if (!occupied) {
+                this.blocks.push({
+                    col, x: targetX, y: gridY, w: TILE_SIZE, h: TILE_SIZE,
+                    type: 'normal', hp: 1, maxHp: 1, scaleAnim: 0.25, inactive: false, standTimer: 0
+                });
+                this.playSfx('place');
+                this.createParticles(targetX + TILE_SIZE / 2, gridY + TILE_SIZE / 2, 0x7dd3fc, 10);
+            }
         }
 
         spawnItem(x, y, type, drifting = false, rocketMeta = null, amount = 1) {
@@ -556,12 +695,42 @@
             this.createParticles(targetX + TILE_SIZE / 2, targetY + TILE_SIZE / 2, 0xe0f2fe, 10);
         }
 
+        tryThrowCloud() {
+            if (this.gameState !== 'playing') return;
+            if (!this.player.carryingCloud || this.inventory.normal <= 0) {
+                this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 16, 'Нет блока для броска', '#94a3b8');
+                this.triggerHaptic('error');
+                return;
+            }
+
+            const thrownType = this.player.carryingCloud.type || 'normal';
+            this.inventory.normal = Math.max(0, this.inventory.normal - 1);
+            this.player.carryingCloud = this.inventory.normal > 0 ? { type: 'normal' } : null;
+
+            const cx = this.player.x + this.player.w / 2;
+            const size = 34;
+            this.thrownBlocks.push({
+                x: cx - size / 2 + this.player.facing * 10,
+                y: this.player.y - size - 2,
+                w: size,
+                h: size,
+                vx: this.player.facing * THROW_SPEED,
+                type: thrownType
+            });
+
+            this.playSfx('jump');
+            this.triggerHaptic('light');
+            this.createParticles(cx, this.player.y - 14, 0xe0f2fe, 6);
+        }
+
         executeJump() {
             const windJumpMult = (this.wind && this.wind.active && !this.player.hasShield) ? 0.92 : 1.0;
             this.player.vy = JUMP_VELOCITY * windJumpMult;
             this.player.onGround = false;
             this.player.coyoteTimer = 0;
             this.player.jumpBufferTimer = 0;
+            this.player.jumpedSinceGround = true;
+            this.player.bootsCloudSpawnedThisFall = false;
             this.player.parachuteDeployed = false;
             this.playSfx('jump');
             this.triggerHaptic('light');
@@ -611,11 +780,36 @@
                     : 'px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg border text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all opacity-35 border-white/15 bg-slate-800/60 text-slate-400';
             }
 
-            if (c.shield !== this.player.hasShield) {
-                c.shield = this.player.hasShield;
-                document.getElementById('badgeShield').className = this.player.hasShield
+            const shieldSecs = this.player.hasShield ? Math.max(1, Math.ceil(this.player.shieldTimer)) : 0;
+            if (c.shieldSecs !== shieldSecs) {
+                c.shieldSecs = shieldSecs;
+                const badge = document.getElementById('badgeShield');
+                const txt = document.getElementById('shieldTimerText');
+                badge.className = shieldSecs > 0
                     ? 'px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg border text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all opacity-100 border-sky-400 bg-sky-500/25 text-sky-200 shadow-sm'
                     : 'px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg border text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all opacity-35 border-white/15 bg-slate-800/60 text-slate-400';
+                if (txt) {
+                    txt.textContent = shieldSecs > 0 ? `${shieldSecs}с` : 'Щит';
+                    txt.classList.toggle('hidden', shieldSecs <= 0);
+                    txt.classList.toggle('md:inline', shieldSecs <= 0);
+                }
+            }
+
+            const bootsSecs = this.player.cloudBootsTimer > 0 ? Math.max(1, Math.ceil(this.player.cloudBootsTimer)) : 0;
+            if (c.bootsSecs !== bootsSecs) {
+                c.bootsSecs = bootsSecs;
+                const badge = document.getElementById('badgeBoots');
+                const txt = document.getElementById('bootsTimerText');
+                if (badge) {
+                    badge.className = bootsSecs > 0
+                        ? 'px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg border text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all opacity-100 border-amber-400 bg-amber-500/25 text-amber-200 shadow-sm'
+                        : 'px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg border text-[10px] sm:text-xs font-bold flex items-center gap-1 transition-all opacity-35 border-white/15 bg-slate-800/60 text-slate-400';
+                }
+                if (txt) {
+                    txt.textContent = bootsSecs > 0 ? `${bootsSecs}с` : 'Ботинки';
+                    txt.classList.toggle('hidden', bootsSecs <= 0);
+                    txt.classList.toggle('md:inline', bootsSecs <= 0);
+                }
             }
 
             if (c.fluff !== this.resources.fluff) {
@@ -629,6 +823,13 @@
             if (c.normal !== this.inventory.normal) {
                 c.normal = this.inventory.normal;
                 document.getElementById('invNormal').textContent = this.inventory.normal;
+            }
+
+            const throwDisabled = !(this.inventory.normal > 0 && this.player.carryingCloud);
+            if (c.throwDisabled !== throwDisabled) {
+                c.throwDisabled = throwDisabled;
+                const btnThrow = document.getElementById('mThrow');
+                if (btnThrow) btnThrow.classList.toggle('is-disabled', throwDisabled);
             }
 
             const frontPickup = this.getFrontBodyPickupBlock();
@@ -738,6 +939,7 @@
 
             if (this.player.hasShield) {
                 this.player.hasShield = false;
+                this.player.shieldTimer = 0;
                 this.player.invulnTimer = 1.2;
                 this.playSfx('shield');
                 this.triggerHaptic('medium');
@@ -822,9 +1024,14 @@
                 window.inputState.actionPressed ||
                 Phaser.Input.Keyboard.JustDown(this.keys.e) ||
                 Phaser.Input.Keyboard.JustDown(this.keys.space);
+            const throwJustDown =
+                window.inputState.throwPressed ||
+                Phaser.Input.Keyboard.JustDown(this.keys.q) ||
+                Phaser.Input.Keyboard.JustDown(this.keys.f);
 
             window.inputState.jumpPressed = false;
             window.inputState.actionPressed = false;
+            window.inputState.throwPressed = false;
 
             if (jumpJustDown) {
                 this.player.jumpBufferTimer = JUMP_BUFFER_TIME;
@@ -838,6 +1045,9 @@
                 this.player.coyoteTimer = Math.max(0, this.player.coyoteTimer - dt);
             }
 
+            if (throwJustDown) {
+                this.tryThrowCloud();
+            }
             if (actionJustDown) {
                 this.tryAction();
             }
@@ -854,6 +1064,20 @@
 
             if (this.screenShake > 0) this.screenShake = Math.max(0, this.screenShake - dt * 35);
             if (this.player.invulnTimer > 0) this.player.invulnTimer = Math.max(0, this.player.invulnTimer - dt);
+
+            if (this.player.hasShield) {
+                this.player.shieldTimer = Math.max(0, this.player.shieldTimer - dt);
+                if (this.player.shieldTimer <= 0) {
+                    this.player.hasShield = false;
+                    this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 16, '🛡️ Щит разрядился', '#94a3b8');
+                }
+            }
+            if (this.player.cloudBootsTimer > 0) {
+                this.player.cloudBootsTimer = Math.max(0, this.player.cloudBootsTimer - dt);
+                if (this.player.cloudBootsTimer <= 0) {
+                    this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 16, '🥾 Ботинки закончились', '#94a3b8');
+                }
+            }
 
             if (this.dangerBannerTimer > 0) {
                 this.dangerBannerTimer -= dt;
@@ -914,10 +1138,12 @@
                 this.player.vx += Math.sign(diffVx) * maxStepVx;
             }
 
-            if (!this.player.onGround && this.player.vy > SAFE_FALL_VELOCITY * 0.72 && this.player.hasParachute) {
+            // Парашют раскрывается ровно в тот момент, когда скорость падения уже приведёт к урону (> SAFE_FALL_VELOCITY)
+            if (!this.player.onGround && this.player.vy > SAFE_FALL_VELOCITY && this.player.hasParachute) {
                 this.player.parachuteDeployed = true;
             }
 
+            const prevVy = this.player.vy;
             if (this.player.parachuteDeployed) {
                 this.player.vy += GRAVITY * 0.25 * dt;
                 if (this.player.vy > 210) this.player.vy = 210;
@@ -931,6 +1157,19 @@
                 }
                 this.player.vy += GRAVITY * gravMult * dt;
                 if (this.player.vy > 1150) this.player.vy = 1150;
+            }
+
+            // Облачные ботинки (5с): при начале падения после прыжка ставят облако под игроком
+            if (
+                this.player.cloudBootsTimer > 0 &&
+                !this.player.onGround &&
+                this.player.jumpedSinceGround &&
+                !this.player.bootsCloudSpawnedThisFall &&
+                prevVy <= 0 &&
+                this.player.vy > 0
+            ) {
+                this.player.bootsCloudSpawnedThisFall = true;
+                this.spawnCloudUnderBoots();
             }
 
             if (!this.player.onGround && this.player.vy > this.player.maxFallVy) {
@@ -973,6 +1212,8 @@
                 this.player.vy = 0;
                 this.player.maxFallVy = 0;
                 this.player.parachuteDeployed = false;
+                this.player.jumpedSinceGround = false;
+                this.player.bootsCloudSpawnedThisFall = false;
                 this.player.onGround = true;
             }
 
@@ -1007,6 +1248,8 @@
                 this.player.vy = 0;
                 this.player.maxFallVy = 0;
                 this.player.parachuteDeployed = false;
+                this.player.jumpedSinceGround = false;
+                this.player.bootsCloudSpawnedThisFall = false;
                 this.player.onGround = true;
 
                 if (landedBlock.type === 'goal') {
@@ -1121,15 +1364,92 @@
                 this.gearSpawnTimer = 9.5;
                 const spawnY = this.player.y - (140 + Math.random() * 260);
                 if (spawnY > GOAL_Y + 120 && spawnY < -100) {
-                    const gearEntries = Object.values(window.ITEM_REGISTRY).filter(d => d.isGear);
-                    const totalW = gearEntries.reduce((acc, g) => acc + (g.spawnWeight || 50), 0);
-                    let roll = Math.random() * totalW;
-                    let chosenGear = gearEntries[0]?.id || 'parachute';
-                    for (const g of gearEntries) {
-                        roll -= (g.spawnWeight || 50);
-                        if (roll <= 0) { chosenGear = g.id; break; }
-                    }
+                    const chosenGear = this.pickRandomGearType(spawnY);
                     this.spawnItem(80 + Math.random() * (WORLD_WIDTH - 160), spawnY, chosenGear, true);
+                }
+            }
+
+            // Брошенные блоки: летят горизонтально, разрушаются при встрече с другим блоком или вылете за сцену
+            for (let i = this.thrownBlocks.length - 1; i >= 0; i--) {
+                const tb = this.thrownBlocks[i];
+                tb.x += tb.vx * dt;
+
+                if (tb.x + tb.w < 0 || tb.x > WORLD_WIDTH) {
+                    this.createParticles(
+                        Phaser.Math.Clamp(tb.x + tb.w / 2, 0, WORLD_WIDTH),
+                        tb.y + tb.h / 2,
+                        0xe0f2fe,
+                        8
+                    );
+                    this.thrownBlocks.splice(i, 1);
+                    continue;
+                }
+
+                let hitOtherBlock = false;
+                for (let j = 0; j < this.blocks.length; j++) {
+                    const b = this.blocks[j];
+                    if (b.inactive) continue;
+                    if (this.rectIntersect(tb, b)) {
+                        hitOtherBlock = true;
+                        break;
+                    }
+                }
+                if (hitOtherBlock) {
+                    this.playSfx('place');
+                    this.createParticles(tb.x + tb.w / 2, tb.y + tb.h / 2, 0xe0f2fe, 14);
+                    this.createParticles(tb.x + tb.w / 2, tb.y + tb.h / 2, 0x38bdf8, 8);
+                    this.thrownBlocks.splice(i, 1);
+                }
+            }
+
+            // Враги-жуки: ходят рандомно влево-вправо по облакам, падают с краёв и пропадают на земле
+            const bugHurtBox = { x: this.player.x + 4, y: this.player.y + 4, w: this.player.w - 8, h: this.player.h - 6 };
+            for (let i = this.bugs.length - 1; i >= 0; i--) {
+                const bug = this.bugs[i];
+                bug.dirTimer -= dt;
+                if (bug.dirTimer <= 0) {
+                    bug.dirTimer = 1.0 + Math.random() * 1.8;
+                    bug.vx = (Math.random() < 0.5 ? -1 : 1) * bug.speed;
+                }
+
+                bug.x += bug.vx * dt;
+                if (bug.x < 0) {
+                    bug.x = 0;
+                    bug.vx = Math.abs(bug.vx);
+                } else if (bug.x + bug.w > WORLD_WIDTH) {
+                    bug.x = WORLD_WIDTH - bug.w;
+                    bug.vx = -Math.abs(bug.vx);
+                }
+
+                const prevBugBottom = bug.y + bug.h;
+                bug.vy = Math.min(900, bug.vy + GRAVITY * dt);
+                bug.y += bug.vy * dt;
+                const nextBugBottom = bug.y + bug.h;
+
+                if (nextBugBottom >= GROUND_Y) {
+                    this.createParticles(bug.x + bug.w / 2, GROUND_Y - 6, 0xef4444, 10);
+                    this.bugs.splice(i, 1);
+                    continue;
+                }
+
+                let bugLanded = null;
+                if (bug.vy >= 0) {
+                    for (let j = 0; j < this.blocks.length; j++) {
+                        const b = this.blocks[j];
+                        if (b.inactive || b.type === 'lightning') continue;
+                        const overlapX = (bug.x + bug.w) > b.x && bug.x < (b.x + b.w);
+                        if (overlapX && prevBugBottom <= b.y + 8 && nextBugBottom >= b.y) {
+                            if (!bugLanded || b.y < bugLanded.y) bugLanded = b;
+                        }
+                    }
+                }
+                if (bugLanded) {
+                    bug.y = bugLanded.y - bug.h;
+                    bug.vy = 0;
+                }
+
+                if (this.rectIntersect(bugHurtBox, bug)) {
+                    this.damagePlayer(bug.x + bug.w / 2, 'Укус облачного жука 🪲!');
                 }
             }
 
@@ -1621,6 +1941,48 @@
                 g.fillRoundedRect(cx + (d === 1 ? 10 : -21), cy - 5, 11, 6, 3);
             }
 
+            for (let i = 0; i < this.bugs.length; i++) {
+                const bug = this.bugs[i];
+                if (bug.y + bug.h < viewTop || bug.y > viewBottom) continue;
+                const cx = bug.x + bug.w / 2;
+                const cy = bug.y + bug.h / 2;
+                const dir = bug.vx >= 0 ? 1 : -1;
+                const legBob = Math.sin(this.worldTime * 22 + i) * 2;
+
+                // Лапки жука
+                g.lineStyle(2, 0x1e293b, 1);
+                g.beginPath();
+                g.moveTo(cx - 8, cy + 4); g.lineTo(cx - 11, bug.y + bug.h + legBob);
+                g.moveTo(cx, cy + 4); g.lineTo(cx, bug.y + bug.h - legBob);
+                g.moveTo(cx + 8, cy + 4); g.lineTo(cx + 11, bug.y + bug.h + legBob);
+                g.strokePath();
+
+                // Панцирь жука
+                g.fillStyle(0xdc2626, 1);
+                g.lineStyle(2, 0x1e293b, 1);
+                g.fillRoundedRect(bug.x + 2, bug.y + 3, bug.w - 4, bug.h - 6, 8);
+                g.strokeRoundedRect(bug.x + 2, bug.y + 3, bug.w - 4, bug.h - 6, 8);
+
+                // Пятна и голова
+                g.fillStyle(0x1e293b, 1);
+                g.fillCircle(cx - 5, cy - 1, 2.3);
+                g.fillCircle(cx + 4, cy + 1, 2);
+                g.fillCircle(cx + 9 * dir, cy, 4.5);
+                g.fillStyle(0xfef08a, 1);
+                g.fillCircle(cx + 11 * dir, cy - 1.5, 1.4);
+            }
+
+            for (let i = 0; i < this.thrownBlocks.length; i++) {
+                const tb = this.thrownBlocks[i];
+                const isNatural = tb.type === 'natural';
+                g.fillStyle(isNatural ? 0xf1f5f9 : 0xffffff, 0.96);
+                g.fillRoundedRect(tb.x, tb.y, tb.w, tb.h, 8);
+                g.fillStyle(isNatural ? 0xcbd5e1 : 0xbae6fd, 1);
+                g.fillRoundedRect(tb.x + 1, tb.y + tb.h - 7, tb.w - 2, 6, { tl: 0, tr: 0, bl: 7, br: 7 });
+                g.lineStyle(2, isNatural ? 0x94a3b8 : 0x38bdf8, 1);
+                g.strokeRoundedRect(tb.x, tb.y, tb.w, tb.h, 8);
+            }
+
             this.drawAstronaut(g, fg);
 
             for (let i = 0; i < this.particles.length; i++) {
@@ -1672,10 +2034,13 @@
             }
 
             if (p.hasShield) {
-                g.lineStyle(2.2, 0x38bdf8, 0.55 + 0.25 * Math.sin(this.worldTime * 6));
-                g.fillStyle(0x38bdf8, 0.12);
-                g.fillCircle(cx, cy, 26);
-                g.strokeCircle(cx, cy, 26);
+                const blinkLow = p.shieldTimer > 0 && p.shieldTimer < 2.5 && Math.floor(this.worldTime * 10) % 2 === 0;
+                if (!blinkLow) {
+                    g.lineStyle(2.2, 0x38bdf8, 0.55 + 0.25 * Math.sin(this.worldTime * 6));
+                    g.fillStyle(0x38bdf8, 0.12);
+                    g.fillCircle(cx, cy, 26);
+                    g.strokeCircle(cx, cy, 26);
+                }
             }
 
             g.fillStyle(0xcbd5e1, 1);
@@ -1685,11 +2050,17 @@
             g.strokeRoundedRect(packX, cy - 7, 7, 17, 3);
 
             const legSwing = Math.sin(p.walkFrame) * 4;
-            g.fillStyle(0xf8fafc, 1);
+            const bootFill = p.cloudBootsTimer > 0 ? 0x38bdf8 : 0xf8fafc;
+            g.fillStyle(bootFill, 1);
             g.fillRoundedRect(cx - 8, cy + 10 + legSwing * f, 7, 10, 3);
             g.strokeRoundedRect(cx - 8, cy + 10 + legSwing * f, 7, 10, 3);
             g.fillRoundedRect(cx + 1, cy + 10 - legSwing * f, 7, 10, 3);
             g.strokeRoundedRect(cx + 1, cy + 10 - legSwing * f, 7, 10, 3);
+            if (p.cloudBootsTimer > 0) {
+                g.fillStyle(0xfef08a, 0.9);
+                g.fillCircle(cx - 9, cy + 16 + legSwing * f, 2.5);
+                g.fillCircle(cx + 9, cy + 16 - legSwing * f, 2.5);
+            }
 
             g.fillStyle(0xffffff, 1);
             g.fillRoundedRect(cx - 10, cy - 6, 20, 18, 6);

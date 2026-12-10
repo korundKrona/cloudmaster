@@ -81,6 +81,7 @@
             window.inputState.jumpHeld = false;
             window.inputState.jumpPressed = false;
             window.inputState.actionPressed = false;
+            window.inputState.throwPressed = false;
         }
         document.querySelectorAll('#mobileControls .is-pressed').forEach(el => el.classList.remove('is-pressed'));
     }
@@ -94,6 +95,7 @@
     setupMobilePointerBtn('mRight', 'right');
     setupMobilePointerBtn('mJump', 'jumpHeld', 'jumpPressed');
     setupMobilePointerBtn('mAction', null, 'actionPressed');
+    setupMobilePointerBtn('mThrow', null, 'throwPressed');
 
     const btnSound = document.getElementById('btnSound');
     const btnLeaderboard = document.getElementById('btnLeaderboard');
