@@ -1,9 +1,7 @@
 (function () {
     const {
         TILE_SIZE, COLS, WORLD_WIDTH, GROUND_Y, GOAL_METERS,
-        PIXELS_PER_METER, GOAL_Y, GRAVITY, JUMP_VELOCITY,
-        MOVE_SPEED, SAFE_FALL_VELOCITY, COYOTE_TIME,
-        JUMP_BUFFER_TIME, THROW_SPEED, MAX_SHIELDS_PER_50M,
+        PIXELS_PER_METER, GOAL_Y, GRAVITY, MAX_SHIELDS_PER_50M,
         MAX_BOOTS_PER_50M, ROCKET_PART_DEFS
     } = window.GameConfig;
 
@@ -67,27 +65,7 @@
             };
 
             this.eventDirector = new window.EventDirector(this, window.EVENT_REGISTRY);
-
-            // Единый набор клавиш Phaser — опрашивается в одном игровом цикле update()
-            this.keys = this.input.keyboard.addKeys({
-                left: Phaser.Input.Keyboard.KeyCodes.LEFT,
-                right: Phaser.Input.Keyboard.KeyCodes.RIGHT,
-                up: Phaser.Input.Keyboard.KeyCodes.UP,
-                a: Phaser.Input.Keyboard.KeyCodes.A,
-                d: Phaser.Input.Keyboard.KeyCodes.D,
-                w: Phaser.Input.Keyboard.KeyCodes.W,
-                e: Phaser.Input.Keyboard.KeyCodes.E,
-                space: Phaser.Input.Keyboard.KeyCodes.SPACE,
-                q: Phaser.Input.Keyboard.KeyCodes.Q,
-                f: Phaser.Input.Keyboard.KeyCodes.F
-            });
-            this.input.keyboard.addCapture([
-                Phaser.Input.Keyboard.KeyCodes.UP,
-                Phaser.Input.Keyboard.KeyCodes.DOWN,
-                Phaser.Input.Keyboard.KeyCodes.LEFT,
-                Phaser.Input.Keyboard.KeyCodes.RIGHT,
-                Phaser.Input.Keyboard.KeyCodes.SPACE
-            ]);
+            this.playerController = new window.PlayerController(this, window.GameConfig);
 
             this.gameState = 'menu';
             this.worldTime = 0;
@@ -206,7 +184,6 @@
             this.meteors = [];
             this.airplanes = [];
             this.bugs = [];
-            this.thrownBlocks = [];
             this.particles = [];
             this.floatingTexts = [];
             this.collectedRocketParts = [];
@@ -221,43 +198,13 @@
             this.hudCache.bootsJumps = -1;
             this.hudCache.throwDisabled = null;
 
-            window.inputState.jumpPressed = false;
-            window.inputState.actionPressed = false;
-            window.inputState.throwPressed = false;
-
             this.eventDirector.resetAll();
             this.driftItemTimer = 1.8;
             this.gearSpawnTimer = 7.0;
 
-            this.player = {
-                x: WORLD_WIDTH / 2 - 14,
-                y: GROUND_Y - 40,
-                w: 28,
-                h: 40,
-                vx: 0,
-                vy: 0,
-                maxFallVy: 0,
-                onGround: true,
-                coyoteTimer: COYOTE_TIME,
-                jumpBufferTimer: 0,
-                facing: 1,
-                hp: 3,
-                maxHp: 3,
-                invulnTimer: 0,
-                walkFrame: 0,
-                hasParachute: false,
-                hasShield: false,
-                shieldTimer: 0,
-                cloudBootsJumps: 0,
-                jumpedSinceGround: false,
-                bootsCloudSpawnedThisFall: false,
-                parachuteDeployed: false,
-                carryingCloud: null
-            };
-
             this.resources = { fluff: 0, wood: 0 };
             this.inventory = { normal: 6 };
-            this.syncCarriedCloud();
+            this.playerController.initPlayer();
 
             document.getElementById('dangerBanner').classList.add('hidden');
 
@@ -534,226 +481,65 @@
         }
 
         syncCarriedCloud(preferredType = 'normal') {
-            if (!this.player) return;
-            if (this.inventory.normal > 0) {
-                if (!this.player.carryingCloud) {
-                    this.player.carryingCloud = { type: preferredType };
-                }
-            } else {
-                this.player.carryingCloud = null;
-            }
+            this.playerController.getAction('cloud')?.syncCarriedCloud(preferredType);
         }
 
         checkAutoCraft() {
-            let craftedAny = false;
-            while (this.resources.fluff >= 1 && this.resources.wood >= 1) {
-                this.resources.fluff -= 1;
-                this.resources.wood -= 1;
-                this.inventory.normal += 1;
-                craftedAny = true;
-            }
-            if (craftedAny) {
-                this.syncCarriedCloud('normal');
-                this.playSfx('craft');
-                this.triggerHaptic('medium');
-                this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 24, '+⬜ Облако готово!', '#38bdf8');
-                this.createParticles(this.player.x + this.player.w / 2, this.player.y + this.player.h / 2, 0x38bdf8, 14);
-            }
+            this.playerController.getAction('cloud')?.checkAutoCraft();
         }
 
         getBuildTargetCell() {
-            const pCenterX = this.player.x + this.player.w / 2;
-            const pBottomY = this.player.y + this.player.h;
-            const baseCol = Math.floor(pCenterX / TILE_SIZE);
-            const feetGridY = this.player.onGround
-                ? Math.round(pBottomY / TILE_SIZE) * TILE_SIZE
-                : Math.floor((pBottomY + TILE_SIZE * 0.35) / TILE_SIZE) * TILE_SIZE;
-            return { col: baseCol + this.player.facing, y: feetGridY - TILE_SIZE };
+            return this.playerController.getAction('cloud')?.getBuildTargetCell();
         }
 
         getFrontBodyPickupBlock() {
-            const pCenterX = this.player.x + this.player.w / 2;
-            const pBottomY = this.player.y + this.player.h;
-            const baseCol = Math.floor(pCenterX / TILE_SIZE);
-            const targetCol = baseCol + this.player.facing;
-            if (targetCol < 0 || targetCol >= COLS) return null;
-
-            const feetGridY = this.player.onGround
-                ? Math.round(pBottomY / TILE_SIZE) * TILE_SIZE
-                : Math.floor((pBottomY + TILE_SIZE * 0.35) / TILE_SIZE) * TILE_SIZE;
-            const isPickable = (b) => !b.inactive && (b.type === 'normal' || b.type === 'natural');
-            const frontX = targetCol * TILE_SIZE;
-            const bodyY = feetGridY - TILE_SIZE;
-
-            let block = this.blocks.find(b =>
-                isPickable(b) &&
-                Math.abs(b.x - frontX) < TILE_SIZE * 0.65 &&
-                Math.abs(b.y - bodyY) < TILE_SIZE * 0.65
-            );
-            if (block) return block;
-
-            // Если игрок чуть зашёл на клетку с блоком на уровне тела
-            const selfX = baseCol * TILE_SIZE;
-            block = this.blocks.find(b =>
-                isPickable(b) &&
-                Math.abs(b.x - selfX) < TILE_SIZE * 0.65 &&
-                Math.abs(b.y - bodyY) < TILE_SIZE * 0.65
-            );
-            return block || null;
+            return this.playerController.getAction('cloud')?.getFrontBodyPickupBlock() || null;
         }
 
         getDiagonalPickupBlock() {
-            const pCenterX = this.player.x + this.player.w / 2;
-            const pBottomY = this.player.y + this.player.h;
-            const baseCol = Math.floor(pCenterX / TILE_SIZE);
-            const targetCol = baseCol + this.player.facing;
-            if (targetCol < 0 || targetCol >= COLS) return null;
-
-            const feetGridY = this.player.onGround
-                ? Math.round(pBottomY / TILE_SIZE) * TILE_SIZE
-                : Math.floor((pBottomY + TILE_SIZE * 0.35) / TILE_SIZE) * TILE_SIZE;
-            const isPickable = (b) => !b.inactive && (b.type === 'normal' || b.type === 'natural');
-            const frontX = targetCol * TILE_SIZE;
-
-            return this.blocks.find(b =>
-                isPickable(b) &&
-                Math.abs(b.x - frontX) < TILE_SIZE * 0.65 &&
-                Math.abs(b.y - feetGridY) < TILE_SIZE * 0.65
-            ) || null;
-        }
-
-        getPickupTargetBlock() {
-            return this.getFrontBodyPickupBlock() || this.getDiagonalPickupBlock();
+            return this.playerController.getAction('cloud')?.getDiagonalPickupBlock() || null;
         }
 
         tryAction() {
-            if (this.gameState !== 'playing') return;
-
-            // Умная кнопка: если прямо перед лицом есть облако — всегда подбираем (+1 к блокам)
-            const frontBlock = this.getFrontBodyPickupBlock();
-            if (frontBlock) {
-                this.tryPickupCloud(frontBlock);
-                return;
-            }
-
-            // Если перед лицом пусто и есть блоки в руках/запасе — ставим блок (-1)
-            if (this.inventory.normal > 0 && this.player.carryingCloud) {
-                this.tryPlaceCarriedCloud();
-                return;
-            }
-
-            // Если блоков нет — пробуем подобрать снизу-впереди под углом
-            const diagBlock = this.getDiagonalPickupBlock();
-            if (diagBlock) {
-                this.tryPickupCloud(diagBlock);
-                return;
-            }
-
-            this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 16, 'Рядом нет облака', '#94a3b8');
-        }
-
-        tryPickupCloud(targetBlock = null) {
-            const block = targetBlock || this.getPickupTargetBlock();
-            if (!block) {
-                this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 16, 'Рядом нет облака', '#94a3b8');
-                return;
-            }
-
-            const idx = this.blocks.indexOf(block);
-            if (idx !== -1) this.blocks.splice(idx, 1);
-
-            this.inventory.normal += 1;
-            this.player.carryingCloud = { type: block.type };
-            this.playSfx('collect');
-            this.triggerHaptic('light');
-            this.createParticles(block.x + TILE_SIZE / 2, block.y + TILE_SIZE / 2, 0xe0f2fe, 10);
-            this.addFloatingText(block.x + TILE_SIZE / 2, block.y, `+1 ⬜ (${this.inventory.normal})`, '#7dd3fc');
-        }
-
-        tryPlaceCarriedCloud() {
-            if (!this.player.carryingCloud || this.inventory.normal <= 0) return;
-
-            const target = this.getBuildTargetCell();
-            if (target.col < 0 || target.col >= COLS || target.y >= GROUND_Y || target.y < GOAL_Y - TILE_SIZE) {
-                this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 18, 'Здесь нельзя поставить', '#f87171');
-                this.triggerHaptic('error');
-                return;
-            }
-
-            const targetX = target.col * TILE_SIZE;
-            const targetY = target.y;
-
-            const occupied = this.blocks.some(b => !b.inactive && Math.abs(b.x - targetX) < TILE_SIZE * 0.8 && Math.abs(b.y - targetY) < TILE_SIZE * 0.8);
-            if (occupied) {
-                this.addFloatingText(targetX + TILE_SIZE / 2, targetY - 6, 'Клетка занята', '#cbd5e1');
-                this.triggerHaptic('error');
-                return;
-            }
-
-            const cloudType = this.player.carryingCloud.type || 'normal';
-            this.inventory.normal = Math.max(0, this.inventory.normal - 1);
-            this.player.carryingCloud = this.inventory.normal > 0 ? { type: 'normal' } : null;
-
-            this.blocks.push({
-                col: target.col, x: targetX, y: targetY, w: TILE_SIZE, h: TILE_SIZE,
-                type: cloudType, hp: 1, maxHp: 1, scaleAnim: 0.2, inactive: false, standTimer: 0
-            });
-
-            this.playSfx('place');
-            this.triggerHaptic('light');
-            this.createParticles(targetX + TILE_SIZE / 2, targetY + TILE_SIZE / 2, 0xe0f2fe, 10);
+            this.playerController.getAction('cloud')?.tryAction();
         }
 
         tryThrowCloud() {
-            if (this.gameState !== 'playing') return;
-            if (!this.player.carryingCloud || this.inventory.normal <= 0) {
-                this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 16, 'Нет блока для броска', '#94a3b8');
-                this.triggerHaptic('error');
-                return;
-            }
-
-            const thrownType = this.player.carryingCloud.type || 'normal';
-            this.inventory.normal = Math.max(0, this.inventory.normal - 1);
-            this.player.carryingCloud = this.inventory.normal > 0 ? { type: 'normal' } : null;
-
-            const cx = this.player.x + this.player.w / 2;
-            const size = 34;
-            this.thrownBlocks.push({
-                x: cx - size / 2 + this.player.facing * 10,
-                y: this.player.y - size - 2,
-                w: size,
-                h: size,
-                vx: this.player.facing * THROW_SPEED,
-                type: thrownType
-            });
-
-            this.playSfx('jump');
-            this.triggerHaptic('light');
-            this.createParticles(cx, this.player.y - 14, 0xe0f2fe, 6);
-        }
-
-        executeJump() {
-            const windImmune = this.player.hasShield || this.player.cloudBootsJumps > 0;
-            const windJumpMult = (this.wind && this.wind.active && !windImmune) ? 0.92 : 1.0;
-            this.player.vy = JUMP_VELOCITY * windJumpMult;
-            this.player.onGround = false;
-            this.player.coyoteTimer = 0;
-            this.player.jumpBufferTimer = 0;
-            this.player.jumpedSinceGround = true;
-            this.player.bootsCloudSpawnedThisFall = false;
-            this.player.parachuteDeployed = false;
-            this.playSfx('jump');
-            this.triggerHaptic('light');
-            this.createParticles(this.player.x + this.player.w / 2, this.player.y + this.player.h, 0xffffff, 6);
+            this.playerController.getAction('cloud')?.tryThrowCloud();
         }
 
         tryJump() {
-            if (this.gameState !== 'playing') return;
-            if (this.player.onGround || this.player.coyoteTimer > 0) {
-                this.executeJump();
+            this.playerController.getAction('jump')?.tryJump();
+        }
+
+        damagePlayer(sourceX, reasonText = 'Удар!') {
+            this.playerController.damagePlayer(sourceX, reasonText);
+        }
+
+        endGame(isWin, customMessage = '') {
+            this.gameState = isWin ? 'win' : 'gameover';
+            const currentMeters = Math.max(0, Math.round((GROUND_Y - (this.player.y + this.player.h)) / PIXELS_PER_METER));
+            const { list, currentId } = window.recordScore(currentMeters, this.collectedRocketParts.length, isWin);
+
+            document.getElementById('modalRules').classList.add('hidden');
+            window.renderScoreboard(list, currentId, currentMeters);
+            document.getElementById('btnShareTg').classList.remove('hidden');
+
+            if (isWin) {
+                this.playSfx('win');
+                this.triggerHaptic('success');
+                document.getElementById('modalIcon').textContent = '🚀🌌🏆';
+                document.getElementById('modalTitle').textContent = 'Ракета собрана! Вы в космосе!';
+                document.getElementById('modalDesc').innerHTML = `Космонавт достиг звёздного неба (<b>${currentMeters} м</b>) и собрал все <b>6 частей ракеты</b>!`;
+                document.getElementById('btnStart').textContent = 'Новый полёт 🚀';
             } else {
-                this.player.jumpBufferTimer = JUMP_BUFFER_TIME;
+                this.triggerHaptic('error');
+                document.getElementById('modalIcon').textContent = '👨‍🚀💫';
+                document.getElementById('modalTitle').textContent = 'Миссия прервана';
+                document.getElementById('modalDesc').innerHTML = `${customMessage}<br>Высота: <b>${currentMeters} м</b> • Деталей ракеты: <b>${this.collectedRocketParts.length}/6</b>.`;
+                document.getElementById('btnStart').textContent = 'Попробовать снова 🔄';
             }
+            document.getElementById('overlayModal').classList.remove('hidden');
         }
 
         updateHUD() {
@@ -944,78 +730,6 @@
             });
         }
 
-        damagePlayer(sourceX, reasonText = 'Удар!') {
-            if (this.player.invulnTimer > 0) return;
-
-            if (this.player.hasShield) {
-                this.player.hasShield = false;
-                this.player.shieldTimer = 0;
-                this.player.invulnTimer = 1.2;
-                this.playSfx('shield');
-                this.triggerHaptic('medium');
-                this.createParticles(this.player.x + this.player.w / 2, this.player.y + this.player.h / 2, 0x38bdf8, 22);
-                this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 16, '🛡️ Щит спас от удара!', '#38bdf8');
-                return;
-            }
-
-            this.player.hp--;
-            this.player.invulnTimer = 1.5;
-            this.screenShake = 10;
-            this.playSfx('hit');
-            this.triggerHaptic('error');
-            this.createParticles(this.player.x + this.player.w / 2, this.player.y + this.player.h / 2, 0xef4444, 18);
-            this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 14, `💔 ${reasonText}`, '#f87171');
-
-            if (sourceX !== null) {
-                this.player.vy = -260;
-                this.player.vx = (this.player.x + this.player.w / 2 < sourceX) ? -210 : 210;
-            }
-
-            this.updateHUD();
-            if (this.player.hp <= 0) this.endGame(false, 'Скафандр получил критические повреждения!');
-        }
-
-        endGame(isWin, customMessage = '') {
-            this.gameState = isWin ? 'win' : 'gameover';
-            const currentMeters = Math.max(0, Math.round((GROUND_Y - (this.player.y + this.player.h)) / PIXELS_PER_METER));
-            const { list, currentId } = window.recordScore(currentMeters, this.collectedRocketParts.length, isWin);
-
-            document.getElementById('modalRules').classList.add('hidden');
-            window.renderScoreboard(list, currentId, currentMeters);
-            document.getElementById('btnShareTg').classList.remove('hidden');
-
-            if (isWin) {
-                this.playSfx('win');
-                this.triggerHaptic('success');
-                document.getElementById('modalIcon').textContent = '🚀🌌🏆';
-                document.getElementById('modalTitle').textContent = 'Ракета собрана! Вы в космосе!';
-                document.getElementById('modalDesc').innerHTML = `Космонавт достиг звёздного неба (<b>${currentMeters} м</b>) и собрал все <b>6 частей ракеты</b>!`;
-                document.getElementById('btnStart').textContent = 'Новый полёт 🚀';
-            } else {
-                this.triggerHaptic('error');
-                document.getElementById('modalIcon').textContent = '👨‍🚀💫';
-                document.getElementById('modalTitle').textContent = 'Миссия прервана';
-                document.getElementById('modalDesc').innerHTML = `${customMessage}<br>Высота: <b>${currentMeters} м</b> • Деталей ракеты: <b>${this.collectedRocketParts.length}/6</b>.`;
-                document.getElementById('btnStart').textContent = 'Попробовать снова 🔄';
-            }
-            document.getElementById('overlayModal').classList.remove('hidden');
-        }
-
-        handleLanding() {
-            if (this.player.parachuteDeployed) {
-                this.player.hasParachute = false;
-                this.player.parachuteDeployed = false;
-                this.playSfx('collect');
-                this.triggerHaptic('medium');
-                this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 16, '🪂 Парашют спас от падения!', '#34d399');
-                this.createParticles(this.player.x + this.player.w / 2, this.player.y + this.player.h, 0x34d399, 14);
-                return;
-            }
-            if (this.player.maxFallVy > SAFE_FALL_VELOCITY) {
-                this.damagePlayer(null, 'Сильный удар при падении с высоты!');
-            }
-        }
-
         collectItem(it) {
             const def = window.ITEM_REGISTRY[it.type];
             if (def && typeof def.onCollect === 'function') def.onCollect(this, it);
@@ -1025,47 +739,6 @@
             return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
         }
 
-        processActionsInLoop(dt) {
-            const jumpJustDown =
-                window.inputState.jumpPressed ||
-                Phaser.Input.Keyboard.JustDown(this.keys.up) ||
-                Phaser.Input.Keyboard.JustDown(this.keys.w);
-            const actionJustDown =
-                window.inputState.actionPressed ||
-                Phaser.Input.Keyboard.JustDown(this.keys.e) ||
-                Phaser.Input.Keyboard.JustDown(this.keys.space);
-            const throwJustDown =
-                window.inputState.throwPressed ||
-                Phaser.Input.Keyboard.JustDown(this.keys.q) ||
-                Phaser.Input.Keyboard.JustDown(this.keys.f);
-
-            window.inputState.jumpPressed = false;
-            window.inputState.actionPressed = false;
-            window.inputState.throwPressed = false;
-
-            if (jumpJustDown) {
-                this.player.jumpBufferTimer = JUMP_BUFFER_TIME;
-            } else if (this.player.jumpBufferTimer > 0) {
-                this.player.jumpBufferTimer = Math.max(0, this.player.jumpBufferTimer - dt);
-            }
-
-            if (this.player.onGround) {
-                this.player.coyoteTimer = COYOTE_TIME;
-            } else if (this.player.coyoteTimer > 0) {
-                this.player.coyoteTimer = Math.max(0, this.player.coyoteTimer - dt);
-            }
-
-            if (throwJustDown) {
-                this.tryThrowCloud();
-            }
-            if (actionJustDown) {
-                this.tryAction();
-            }
-            if (this.player.jumpBufferTimer > 0 && (this.player.onGround || this.player.coyoteTimer > 0)) {
-                this.executeJump();
-            }
-        }
-
         update(time, delta) {
             if (this.gameState !== 'playing') return;
             const dt = Math.min(0.05, delta / 1000);
@@ -1073,23 +746,11 @@
             const cam = this.cameras.main;
 
             if (this.screenShake > 0) this.screenShake = Math.max(0, this.screenShake - dt * 35);
-            if (this.player.invulnTimer > 0) this.player.invulnTimer = Math.max(0, this.player.invulnTimer - dt);
-
-            if (this.player.hasShield) {
-                this.player.shieldTimer = Math.max(0, this.player.shieldTimer - dt);
-                if (this.player.shieldTimer <= 0) {
-                    this.player.hasShield = false;
-                    this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 16, '🛡️ Щит разрядился', '#94a3b8');
-                }
-            }
 
             if (this.dangerBannerTimer > 0) {
                 this.dangerBannerTimer -= dt;
                 if (this.dangerBannerTimer <= 0) document.getElementById('dangerBanner').classList.add('hidden');
             }
-
-            // Единый опрос действий и таймеров прыжка внутри игрового цикла
-            this.processActionsInLoop(dt);
 
             const rawMeters = Math.max(0, (GROUND_Y - (this.player.y + this.player.h)) / PIXELS_PER_METER);
             const virtualMeters = Math.min(GOAL_METERS, rawMeters + this.altitudeLoopBonus);
@@ -1114,192 +775,9 @@
                 }
             }
 
-            const leftDown = window.inputState.left || this.keys.left.isDown || this.keys.a.isDown;
-            const rightDown = window.inputState.right || this.keys.right.isDown || this.keys.d.isDown;
-            const jumpHeld = window.inputState.jumpHeld || this.keys.up.isDown || this.keys.w.isDown;
-            const windPush = window.EVENT_REGISTRY.highAltitudeWind.getHorizontalForce(this);
-
-            let targetMoveVx = 0;
-            if (leftDown && !rightDown) {
-                targetMoveVx = -MOVE_SPEED;
-                this.player.facing = -1;
-                if (this.player.onGround) this.player.walkFrame += dt * 14;
-            } else if (rightDown && !leftDown) {
-                targetMoveVx = MOVE_SPEED;
-                this.player.facing = 1;
-                if (this.player.onGround) this.player.walkFrame += dt * 14;
-            } else if (this.player.onGround) {
-                this.player.walkFrame = 0;
-            }
-
-            const accel = this.player.onGround ? 5000 : 3800;
-            const desiredVx = targetMoveVx + windPush;
-            const diffVx = desiredVx - this.player.vx;
-            const maxStepVx = accel * dt;
-            if (Math.abs(diffVx) <= maxStepVx) {
-                this.player.vx = desiredVx;
-            } else {
-                this.player.vx += Math.sign(diffVx) * maxStepVx;
-            }
-
-            // Парашют раскрывается ровно в тот момент, когда скорость падения уже приведёт к урону (> SAFE_FALL_VELOCITY)
-            if (!this.player.onGround && this.player.vy > SAFE_FALL_VELOCITY && this.player.hasParachute) {
-                this.player.parachuteDeployed = true;
-            }
-
-            const prevVy = this.player.vy;
-            if (this.player.parachuteDeployed) {
-                this.player.vy += GRAVITY * 0.25 * dt;
-                if (this.player.vy > 210) this.player.vy = 210;
-            } else {
-                let gravMult = 1.0;
-                // Короткий тап уверенно допрыгивает до следующего яруса (~100 px > 88 px), удержание даёт полный прыжок (~140 px)
-                if (this.player.vy < -220 && !jumpHeld) {
-                    gravMult = 1.45;
-                } else if (!this.player.onGround && Math.abs(this.player.vy) < 95) {
-                    gravMult = 0.78;
-                }
-                this.player.vy += GRAVITY * gravMult * dt;
-                if (this.player.vy > 1150) this.player.vy = 1150;
-            }
-
-            // Облачные ботинки (5 прыжков): в верхней точке прыжка создают облако прямо под ногами без падения
-            if (
-                this.player.cloudBootsJumps > 0 &&
-                !this.player.onGround &&
-                this.player.jumpedSinceGround &&
-                !this.player.bootsCloudSpawnedThisFall &&
-                prevVy <= 0 &&
-                this.player.vy >= 0
-            ) {
-                this.player.bootsCloudSpawnedThisFall = true;
-                if (this.spawnCloudUnderBoots()) {
-                    this.player.cloudBootsJumps = Math.max(0, this.player.cloudBootsJumps - 1);
-                    if (this.player.cloudBootsJumps <= 0) {
-                        this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 18, '🥾 Ботинки разрядились', '#94a3b8');
-                    }
-                }
-            }
-
-            if (!this.player.onGround && this.player.vy > this.player.maxFallVy) {
-                this.player.maxFallVy = this.player.vy;
-            }
-
-            const prevX = this.player.x;
-            this.player.x += this.player.vx * dt;
-            if (this.player.x < 0) this.player.x = 0;
-            if (this.player.x + this.player.w > WORLD_WIDTH) this.player.x = WORLD_WIDTH - this.player.w;
-
-            // При ходьбе/нахождении сбоку блок твёрдый по X; при прыжке вверх (vy < 0) не цепляется
-            if (this.player.vy >= 0) {
-                for (let i = 0; i < this.blocks.length; i++) {
-                    const b = this.blocks[i];
-                    if (b.inactive || b.type === 'lightning') continue;
-                    const verticalOverlap = (this.player.y + this.player.h) > (b.y + 8) && this.player.y < (b.y + b.h - 4);
-                    if (!verticalOverlap) continue;
-                    if (this.rectIntersect(this.player, b)) {
-                        if (prevX + this.player.w <= b.x + 2) {
-                            this.player.x = b.x - this.player.w;
-                            this.player.vx = 0;
-                        } else if (prevX >= b.x + b.w - 2) {
-                            this.player.x = b.x + b.w;
-                            this.player.vx = 0;
-                        }
-                    }
-                }
-            }
-
-            const wasOnGround = this.player.onGround;
-            const prevBottom = this.player.y + this.player.h;
-            this.player.y += this.player.vy * dt;
-            const nextBottom = this.player.y + this.player.h;
-            this.player.onGround = false;
-
-            if (nextBottom >= GROUND_Y) {
-                this.player.y = GROUND_Y - this.player.h;
-                if (!wasOnGround) this.handleLanding();
-                this.player.vy = 0;
-                this.player.maxFallVy = 0;
-                this.player.parachuteDeployed = false;
-                this.player.jumpedSinceGround = false;
-                this.player.bootsCloudSpawnedThisFall = false;
-                this.player.onGround = true;
-            }
-
-            // Платформы в стиле Chip & Dale: проницаемы снизу и сбоку, приземление только сверху при vy >= 0
-            const hurtBox = { x: this.player.x + 4, y: this.player.y + 4, w: this.player.w - 8, h: this.player.h - 6 };
-            let landedBlock = null;
-
-            for (let i = 0; i < this.blocks.length; i++) {
-                const b = this.blocks[i];
-                if (b.inactive) continue;
-
-                if (b.type === 'lightning') {
-                    if (this.rectIntersect(hurtBox, b)) {
-                        this.damagePlayer(b.x + b.w / 2, 'Удар молнии ⚡!');
-                    }
-                    continue;
-                }
-
-                if (this.player.vy >= 0) {
-                    const overlapX = (this.player.x + this.player.w) > b.x && this.player.x < (b.x + b.w);
-                    if (overlapX && prevBottom <= b.y + 8 && nextBottom >= b.y) {
-                        if (!landedBlock || b.y < landedBlock.y) {
-                            landedBlock = b;
-                        }
-                    }
-                }
-            }
-
-            if (landedBlock) {
-                this.player.y = landedBlock.y - this.player.h;
-                if (!wasOnGround) this.handleLanding();
-                this.player.vy = 0;
-                this.player.maxFallVy = 0;
-                this.player.parachuteDeployed = false;
-                this.player.jumpedSinceGround = false;
-                this.player.bootsCloudSpawnedThisFall = false;
-                this.player.onGround = true;
-
-                if (landedBlock.type === 'goal') {
-                    if (this.collectedRocketParts.length >= ROCKET_PART_DEFS.length) {
-                        this.endGame(true);
-                        return;
-                    } else {
-                        const missing = ROCKET_PART_DEFS.length - this.collectedRocketParts.length;
-                        this.altitudeLoopBonus = GOAL_METERS;
-                        this.lastSkyProgress = -1;
-                        this.player.x = WORLD_WIDTH / 2 - this.player.w / 2;
-                        this.player.y = GROUND_Y - this.player.h;
-                        this.player.vx = 0;
-                        this.player.vy = 0;
-                        this.player.maxFallVy = 0;
-                        this.player.onGround = true;
-                        this.player.coyoteTimer = COYOTE_TIME;
-                        this.player.jumpBufferTimer = 0;
-                        this.player.parachuteDeployed = false;
-                        this.player.carryingCloud = this.inventory.normal > 0 ? { type: 'normal' } : null;
-                        this.sameHeightAnchorY = this.player.y;
-                        this.sameHeightTimer = 0;
-                        this.verticalAnchorX = this.player.x + this.player.w / 2;
-                        this.verticalMoveTimer = 0;
-
-                        this.playSfx('shield');
-                        this.triggerHaptic('warning');
-                        this.createParticles(this.player.x + this.player.w / 2, this.player.y + this.player.h / 2, 0x38bdf8, 22);
-                        this.addFloatingText(this.player.x + this.player.w / 2, this.player.y - 20, `🔄 Возврат на старт! Осталось ракет: ${missing}/6`, '#fde047');
-                        this.showDangerBanner(`🚀 Не хватает ${missing} ч. ракеты! Возврат на старт (уровень высоты сохранён)`);
-                        this.snapCameraToPlayer();
-                        this.updateHUD();
-                        return;
-                    }
-                }
-            }
-
-            // Если приземлились и уже нажат буфер прыжка — прыгаем сразу в этом же кадре
-            if (this.player.onGround && this.player.jumpBufferTimer > 0) {
-                this.executeJump();
-            }
+            // Управление, физика и модули действий персонажа
+            const alive = this.playerController.update(dt);
+            if (!alive || this.gameState !== 'playing') return;
 
             for (let i = this.blocks.length - 1; i >= 0; i--) {
                 const b = this.blocks[i];
@@ -1375,65 +853,6 @@
                 if (spawnY > GOAL_Y + 120 && spawnY < -100) {
                     const chosenGear = this.pickRandomGearType(spawnY);
                     this.spawnItem(80 + Math.random() * (WORLD_WIDTH - 160), spawnY, chosenGear, true);
-                }
-            }
-
-            // Брошенные блоки: летят горизонтально и прилипают к встреченному блоку, либо пропадают за сценой
-            for (let i = this.thrownBlocks.length - 1; i >= 0; i--) {
-                const tb = this.thrownBlocks[i];
-                tb.x += tb.vx * dt;
-
-                if (tb.x + tb.w < 0 || tb.x > WORLD_WIDTH) {
-                    this.createParticles(
-                        Phaser.Math.Clamp(tb.x + tb.w / 2, 0, WORLD_WIDTH),
-                        tb.y + tb.h / 2,
-                        0xe0f2fe,
-                        8
-                    );
-                    this.thrownBlocks.splice(i, 1);
-                    continue;
-                }
-
-                let hitBlock = null;
-                for (let j = 0; j < this.blocks.length; j++) {
-                    const b = this.blocks[j];
-                    if (b.inactive) continue;
-                    if (this.rectIntersect(tb, b)) {
-                        hitBlock = b;
-                        break;
-                    }
-                }
-                if (hitBlock) {
-                    const hitCol = Math.round(hitBlock.x / TILE_SIZE);
-                    const stickCol = tb.vx > 0 ? hitCol - 1 : hitCol + 1;
-                    const stickX = stickCol * TILE_SIZE;
-                    const stickY = hitBlock.y;
-                    const cellOccupied = this.blocks.some(b =>
-                        !b.inactive &&
-                        Math.abs(b.x - stickX) < TILE_SIZE * 0.7 &&
-                        Math.abs(b.y - stickY) < TILE_SIZE * 0.7
-                    );
-
-                    if (stickCol >= 0 && stickCol < COLS && stickY < GROUND_Y && !cellOccupied) {
-                        this.blocks.push({
-                            col: stickCol,
-                            x: stickX,
-                            y: stickY,
-                            w: TILE_SIZE,
-                            h: TILE_SIZE,
-                            type: tb.type || 'normal',
-                            hp: 1,
-                            maxHp: 1,
-                            scaleAnim: 0.4,
-                            inactive: false,
-                            standTimer: 0
-                        });
-                    }
-
-                    this.playSfx('place');
-                    this.triggerHaptic('light');
-                    this.createParticles(stickX + TILE_SIZE / 2, stickY + TILE_SIZE / 2, 0xe0f2fe, 12);
-                    this.thrownBlocks.splice(i, 1);
                 }
             }
 

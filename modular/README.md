@@ -12,5 +12,7 @@
 - `src/storage/ScoreboardStore.js` — сохранение и отрисовка таблицы рекордов
 - `src/registries/ItemRegistry.js` — декларативный реестр предметов
 - `src/registries/EventRegistry.js` — модульные мировые события и `EventDirector`
+- `src/player/PlayerController.js` — единый контроллер персонажа и диспетчер действий
+- `src/player/actions/` — модули действий (`MoveAction.js`, `JumpAction.js`, `ParachuteAction.js`, `CloudAction.js`, `HealthAction.js`)
 - `src/scenes/SkyClimbScene.js` — игровая сцена Phaser 3
 - `src/main.js` — инициализация `Phaser.Game` и привязка UI/кнопок
